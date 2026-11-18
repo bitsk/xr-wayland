@@ -1,3 +1,9 @@
+xr-wayland (0.1.12) unstable; urgency=medium
+
+  * Keep attached buffers across damage-only commits so application contents refresh.
+
+ -- bits <bigbits@hackx.cc>  Thu, 19 Nov 2026 00:51:17 +0800
+
 xr-wayland (0.1.11) unstable; urgency=medium
 
   * Launch the software store through its verified Xwayland rendering path.

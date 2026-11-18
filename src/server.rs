@@ -94,6 +94,7 @@ impl ClientData for ClientState {
 struct Surface {
     id: u64,
     surface: WlSurface,
+    buffer: Option<WlBuffer>,
     top: Option<ToplevelSurface>,
     x11: Option<smithay::xwayland::X11Surface>,
     popup: Option<PopupSurface>,
@@ -285,6 +286,7 @@ impl State {
             Surface {
                 id,
                 surface: wl,
+                buffer: None,
                 top: None,
                 x11: None,
                 popup: None,
@@ -386,22 +388,30 @@ impl State {
             });
             self.surfaces.get_mut(&id).unwrap().popup_position = (offset.x, offset.y);
         }
-        let (assignment, scale, transform) = with_states(wl, |s| {
+        let (assignment, damaged, scale, transform) = with_states(wl, |s| {
             let mut attr = s.cached_state.get::<SurfaceAttributes>();
             let a = attr.current();
-            (a.buffer.take(), a.buffer_scale, a.buffer_transform)
+            let damaged = !a.damage.is_empty();
+            a.damage.clear();
+            (a.buffer.take(), damaged, a.buffer_scale, a.buffer_transform)
         });
-        let Some(assignment) = assignment else {
-            return;
-        };
-        if matches!(assignment, BufferAssignment::Removed) {
+        if matches!(assignment, Some(BufferAssignment::Removed)) {
             if let Some(s) = self.surfaces.get_mut(&id) {
                 s.mapped = false;
+                s.buffer = None;
             }
             self.window_state(id);
             return;
         }
-        let BufferAssignment::NewBuffer(buffer) = assignment else {
+        let attached = matches!(assignment, Some(BufferAssignment::NewBuffer(_)));
+        if let Some(BufferAssignment::NewBuffer(buffer)) = assignment {
+            self.surfaces.get_mut(&id).unwrap().buffer = Some(buffer);
+        } else if !damaged {
+            return;
+        }
+        // A damage-only commit updates the currently attached buffer. Releasing
+        // our copied snapshot does not detach that buffer from the wl_surface.
+        let Some(buffer) = self.surfaces[&id].buffer.clone() else {
             return;
         };
         let snapshot = with_buffer_contents(
@@ -443,7 +453,9 @@ impl State {
             },
         );
         // The snapshot owns the copied bytes before the application reuses its buffer.
-        buffer.release();
+        if attached {
+            buffer.release();
+        }
         match snapshot {
             Ok(Ok((bytes, width, height, format))) => {
                 let result = xr_shell_protocols::sealed_snapshot(&bytes);
