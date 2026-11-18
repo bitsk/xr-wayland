@@ -12,5 +12,6 @@
   "wps-office-officeassistant.desktop": "x11",
   "kylin-burner.desktop": "x11",
   "kylin-printer.desktop": "x11",
-  "kylin-screenshot.desktop": "x11"
+  "kylin-screenshot.desktop": "x11",
+  "kylin-software-center.desktop": "x11"
 }

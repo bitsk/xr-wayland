@@ -1,3 +1,9 @@
+xr-wayland (0.1.11) unstable; urgency=medium
+
+  * Launch the software store through its verified Xwayland rendering path.
+
+ -- bits <bigbits@hackx.cc>  Thu, 19 Nov 2026 00:35:32 +0800
+
 xr-wayland (0.1.10) unstable; urgency=medium
 
   * Use owned screenshot services and verified X11 policies for desktop tools.
