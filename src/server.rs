@@ -894,6 +894,10 @@ impl State {
             let mut terminal = Command::new("mate-terminal");
             terminal.args(["--disable-factory", "--execute", program]);
             terminal
+        } else if filename == "kylin-screenshot.desktop" {
+            let mut service = Command::new("/usr/lib/xr/wayland/xr-application-service");
+            service.args(["org.dharkael.kylinscreenshot", program]);
+            service
         } else {
             Command::new(program)
         };
@@ -948,6 +952,9 @@ impl State {
                     .env("XR_QT_EXTERNAL_CONTROLS", policy)
                     .env("LD_PRELOAD", preload);
             }
+        }
+        if filename == "kylin-screenshot.desktop" {
+            command.env("XDG_SESSION_TYPE", "x11");
         }
         command.process_group(0);
         // Desktop applications must not inherit the XR display owner's ambient
@@ -1063,7 +1070,11 @@ impl State {
                     response["message"] = format!(
                         "启动失败：{}（{}）",
                         request.app_id,
-                        request.exit.as_deref().unwrap_or("20 秒内未出现应用窗口")
+                        if expired {
+                            "20 秒内未出现应用窗口"
+                        } else {
+                            request.exit.as_deref().unwrap_or("应用服务未能启动")
+                        }
                     )
                     .into();
                 }

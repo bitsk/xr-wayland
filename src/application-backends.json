@@ -9,5 +9,8 @@
   "wps-office-wpp.desktop": "x11",
   "wps-office-pdf.desktop": "x11",
   "engrampa.desktop": "x11",
-  "wps-office-officeassistant.desktop": "x11"
+  "wps-office-officeassistant.desktop": "x11",
+  "kylin-burner.desktop": "x11",
+  "kylin-printer.desktop": "x11",
+  "kylin-screenshot.desktop": "x11"
 }

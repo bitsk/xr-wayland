@@ -8,8 +8,8 @@ Rules-Requires-Root: no
 
 Package: xr-window-server
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}, xr-shell (>= 0.2.15)
-Recommends: xwayland
+Depends: ${shlibs:Depends}, ${misc:Depends}, python3, libglib2.0-bin, xr-shell (>= 0.2.15)
+Recommends: xwayland, mate-terminal
 Description: Private Wayland and Xwayland application server for UKUI XR
  Owns application surfaces, configure serials and seat input on an isolated
  Wayland display. Exports immutable shared-memory snapshots to xr-shell.
