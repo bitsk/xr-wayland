@@ -1,3 +1,9 @@
+xr-wayland (0.1.13) unstable; urgency=medium
+
+  * Recognize immersive launch results without waiting for a desktop window.
+
+ -- bits <bigbits@hackx.cc>  Sun, 22 Nov 2026 23:36:48 +0800
+
 xr-wayland (0.1.12) unstable; urgency=medium
 
   * Keep attached buffers across damage-only commits so application contents refresh.

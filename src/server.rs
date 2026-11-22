@@ -117,6 +117,7 @@ struct LaunchRequest {
     pid: Option<u32>,
     started: Instant,
     exit: Option<String>,
+    immersive: bool,
 }
 struct Snapshot {
     command: Outgoing,
@@ -571,6 +572,7 @@ impl State {
                                                 .then(|| self.children.last().unwrap().id()),
                                             started: Instant::now(),
                                             exit: None,
+                                            immersive: result.as_ref().is_ok_and(|value| *value),
                                         });
                                     } else {
                                         self.emit("RequestResult", response);
@@ -612,10 +614,10 @@ impl State {
         }
         Ok(())
     }
-    fn handle_window_message(&mut self, kind: &str, p: &Value) -> Result<()> {
+    fn handle_window_message(&mut self, kind: &str, p: &Value) -> Result<bool> {
         match kind {
-            "FocusChanged" => self.focus_changed_message(p),
-            "SurfaceInput" => self.surface_input(p),
+            "FocusChanged" => self.focus_changed_message(p).map(|()| false),
+            "SurfaceInput" => self.surface_input(p).map(|()| false),
             "WindowIntent" => self.window_intent(p),
             _ => unreachable!(),
         }
@@ -768,7 +770,7 @@ impl State {
         }
         Ok(())
     }
-    fn window_intent(&mut self, p: &Value) -> Result<()> {
+    fn window_intent(&mut self, p: &Value) -> Result<bool> {
         let intent = p["intent"].as_str().context("missing intent")?;
         if intent == "launch" {
             return self.launch(
@@ -815,9 +817,9 @@ impl State {
             "move" => {}  // World-space movement belongs to Shell.
             _ => bail!("unsupported window intent"),
         }
-        Ok(())
+        Ok(false)
     }
-    pub fn launch(&mut self, id: &str, x11: bool) -> Result<()> {
+    pub fn launch(&mut self, id: &str, x11: bool) -> Result<bool> {
         ensure!(
             !id.contains('/') && !id.contains(".."),
             "application ID must be a desktop basename"
@@ -849,6 +851,7 @@ impl State {
         let mut exec = None;
         let mut backend = None;
         let mut terminal = false;
+        let mut immersive = false;
         let mut name = filename.clone();
         let mut directory = None;
         for line in text.lines() {
@@ -861,6 +864,9 @@ impl State {
                 }
                 if let Some(value) = line.strip_prefix("X-XR-Backend=") {
                     backend = Some(value.to_owned());
+                }
+                if line == "X-XR-Immersive=true" {
+                    immersive = true;
                 }
                 if line == "Terminal=true" {
                     terminal = true;
@@ -879,11 +885,11 @@ impl State {
                 }
             }
         }
-        let x11 = x11 || application::use_x11(&filename, backend.as_deref())?;
+        let x11 = !immersive && (x11 || application::use_x11(&filename, backend.as_deref())?);
         if x11 && self.x11_display.is_none() {
             ensure!(self.xwayland_loop.is_some(), "Xwayland was not enabled");
             self.pending_x11_launches.push(id.to_owned());
-            return Ok(());
+            return Ok(false);
         }
         let words = shlex::split(&exec.context("desktop entry has no Exec")?)
             .context("invalid desktop Exec quoting")?;
@@ -983,7 +989,7 @@ impl State {
             if x11 { "x11" } else { "wayland" }
         );
         self.children.push(child);
-        Ok(())
+        Ok(immersive)
     }
     pub fn send_frames(&mut self) {
         let time = self.started.elapsed().as_millis() as u32;
@@ -1008,11 +1014,12 @@ impl State {
         if self.x11_display.is_some() {
             for app in std::mem::take(&mut self.pending_x11_launches) {
                 match self.launch(&app, true) {
-                    Ok(()) => {
+                    Ok(immersive) => {
                         let pid = self.children.last().map(Child::id);
                         for request in &mut self.launches {
                             if request.app_id == app && request.pid.is_none() {
                                 request.pid = pid;
+                                request.immersive = immersive;
                             }
                         }
                     }
@@ -1071,18 +1078,27 @@ impl State {
                 });
                 same_process || application::same_app(&request.app_id, &surface.app_id)
             });
+            // The immersive launcher exits successfully after the session owner
+            // spawns the app. Immersive clients need not create a desktop surface.
+            let launched = if request.immersive {
+                request.exit.as_deref() == Some("exit status: 0")
+            } else {
+                mapped
+            };
             let expired = request.started.elapsed().as_secs() >= 20;
             let failed_exit = request.started.elapsed().as_secs() >= 2
                 && request.exit.as_ref().is_some_and(|s| s != "exit status: 0");
-            if mapped || expired || failed_exit {
+            if launched || expired || failed_exit {
                 let mut response = request.origin;
-                response["success"] = mapped.into();
+                response["success"] = launched.into();
                 response["app_id"] = request.app_id.clone().into();
-                if !mapped {
+                if !launched {
                     response["message"] = format!(
                         "启动失败：{}（{}）",
                         request.app_id,
-                        if expired {
+                        if expired && request.immersive {
+                            "XR 应用启动超时"
+                        } else if expired {
                             "20 秒内未出现应用窗口"
                         } else {
                             request.exit.as_deref().unwrap_or("应用服务未能启动")
