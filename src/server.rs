@@ -471,7 +471,7 @@ impl State {
     ) {
         let snapshot = with_buffer_contents(
             &buffer,
-            |ptr, len, b| -> Result<(Vec<u8>, i32, i32, &'static str)> {
+            |ptr, len, b| -> Result<(OwnedFd, i32, i32, &'static str)> {
                 ensure!(
                     b.width > 0
                         && b.height > 0
@@ -494,17 +494,17 @@ impl State {
                     wl_shm::Format::Xrgb8888 => "xrgb8888",
                     _ => bail!("unsupported shm format"),
                 };
-                let mut bytes = vec![0; b.width as usize * b.height as usize * 4];
-                for y in 0..b.height as usize {
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            ptr.add(b.offset as usize + y * b.stride as usize),
-                            bytes.as_mut_ptr().add(y * b.width as usize * 4),
-                            b.width as usize * 4,
-                        );
-                    }
-                }
-                Ok((bytes, b.width, b.height, format))
+                // The bounds check covers the last visible byte of the last row.
+                // Seal the private copy while Smithay still owns the mapping.
+                let fd = unsafe {
+                    xr_shell_protocols::sealed_snapshot(
+                        ptr.add(b.offset as usize),
+                        b.width as usize * 4,
+                        b.stride as usize,
+                        b.height as usize,
+                    )
+                }?;
+                Ok((fd, b.width, b.height, format))
             },
         );
         // The snapshot owns the copied bytes before the application reuses its buffer.
@@ -512,41 +512,44 @@ impl State {
             buffer.release();
         }
         match snapshot {
-            Ok(Ok((bytes, width, height, format))) => {
-                let result = xr_shell_protocols::sealed_snapshot(&bytes);
-                match result {
-                    Ok(fd) => {
-                        let s = self.surfaces.get_mut(&id).unwrap();
-                        s.width = width / scale.max(1);
-                        s.height = height / scale.max(1);
-                        s.frame += 1;
-                        s.commit += 1;
-                        s.mapped = true;
-                        let frame = s.frame;
-                        let commit = s.commit;
-                        self.window_state(id);
-                        let buffer_id = self.next_buffer;
-                        self.next_buffer += 1;
-                        let payload = json!({"window_server_generation":self.bridge.generation,"surface_id":id.to_string(),
-                            "buffer_id":buffer_id.to_string(),"frame_id":frame.to_string(),"commit_serial":commit.to_string(),
-                            "width_px":width,"height_px":height,"stride_bytes":width*4,"offset_bytes":0,"length_bytes":bytes.len(),
-                            "fd_index":0,"format":format,"alpha_mode":if format=="argb8888"{"premultiplied"}else{"opaque"},
-                            "colour_space":"srgb","damage_rects":[[0,0,width,height]]});
-                        self.snapshots.insert(
-                            id,
-                            Snapshot {
-                                command: Outgoing {
-                                    kind: "ShmBufferCommit",
-                                    payload,
-                                    fd: Some(fd),
-                                },
-                            },
-                        );
-                    }
-                    Err(e) => eprintln!("XR_WAYLAND_SNAPSHOT_ERROR={e:#}"),
-                }
+            Ok(Ok((fd, width, height, format))) => {
+                let s = self.surfaces.get_mut(&id).unwrap();
+                s.width = width / scale.max(1);
+                s.height = height / scale.max(1);
+                s.frame += 1;
+                s.commit += 1;
+                s.mapped = true;
+                let frame = s.frame;
+                let commit = s.commit;
+                self.window_state(id);
+                let buffer_id = self.next_buffer;
+                self.next_buffer += 1;
+                let payload = json!({"window_server_generation":self.bridge.generation,"surface_id":id.to_string(),
+                    "buffer_id":buffer_id.to_string(),"frame_id":frame.to_string(),"commit_serial":commit.to_string(),
+                    "width_px":width,"height_px":height,"stride_bytes":width*4,"offset_bytes":0,"length_bytes":width*height*4,
+                    "fd_index":0,"format":format,"alpha_mode":if format=="argb8888"{"premultiplied"}else{"opaque"},
+                    "colour_space":"srgb","damage_rects":[[0,0,width,height]]});
+                self.snapshots.insert(
+                    id,
+                    Snapshot {
+                        command: Outgoing {
+                            kind: "ShmBufferCommit",
+                            payload,
+                            fd: Some(fd),
+                        },
+                    },
+                );
             }
-            Ok(Err(e)) => eprintln!("XR_WAYLAND_BUFFER_REJECTED={e:#}"),
+            Ok(Err(e)) => {
+                // A short backing file faults inside writev rather than in
+                // Smithay's userspace SIGBUS guard.
+                if e.downcast_ref::<std::io::Error>().and_then(|err| err.raw_os_error())
+                    == Some(libc::EFAULT)
+                {
+                    buffer.post_error(wl_shm::Error::InvalidFd, "Bad pool size.");
+                }
+                eprintln!("XR_WAYLAND_BUFFER_REJECTED={e:#}");
+            }
             Err(e) => eprintln!("XR_WAYLAND_BUFFER_ACCESS={e:?}"),
         }
     }
