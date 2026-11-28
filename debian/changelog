@@ -1,3 +1,9 @@
+xr-wayland (0.1.17) unstable; urgency=medium
+
+  * Dispatch client, Shell, Xwayland and selection traffic on readiness.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 05:24:57 +0800
+
 xr-wayland (0.1.16) unstable; urgency=medium
 
   * Wake the Shell bridge on queued work or incoming packets.

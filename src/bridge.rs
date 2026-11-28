@@ -35,6 +35,7 @@ pub struct Bridge {
     pub generation: String,
     stop: Arc<AtomicBool>,
     wake: Arc<EventFd>,
+    pub incoming_ready: Arc<EventFd>,
     thread: Option<JoinHandle<()>>,
 }
 impl Bridge {
@@ -53,6 +54,8 @@ impl Bridge {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let wake = Arc::new(EventFd::from_flags(EfdFlags::EFD_CLOEXEC)?);
+        let incoming_ready = Arc::new(EventFd::from_flags(EfdFlags::EFD_CLOEXEC)?);
+        let notify_main = Arc::clone(&incoming_ready);
         let worker_wake = Arc::clone(&wake);
         let thread = thread::spawn(move || {
             let result = (|| -> Result<()> {
@@ -70,7 +73,7 @@ impl Bridge {
                     }
                     // SessionEnding is ordered before EOF on SOCK_SEQPACKET.
                     // Deliver it before trying another write or reading EOF.
-                    if drain_incoming(&client, &events)? {
+                    if drain_incoming(&client, &events, &notify_main)? {
                         return Ok(());
                     }
                     for command in commands.try_iter().take(QUEUE_DEPTH) {
@@ -78,7 +81,7 @@ impl Bridge {
                         if let Err(error) = client.send(command.kind, command.payload, &fds) {
                             // The peer may close between the read above and this
                             // write, while its final SessionEnding is still queued.
-                            if drain_incoming(&client, &events)? {
+                            if drain_incoming(&client, &events, &notify_main)? {
                                 return Ok(());
                             }
                             return Err(error);
@@ -89,6 +92,7 @@ impl Bridge {
             })();
             if let Err(error) = result {
                 let _ = events.send(Incoming::Disconnected(format!("{error:#}")));
+                notify(&notify_main);
             }
         });
         Ok(Self {
@@ -97,28 +101,28 @@ impl Bridge {
             generation,
             stop,
             wake,
+            incoming_ready,
             thread: Some(thread),
         })
     }
     pub fn try_send(&self, command: Outgoing) -> std::result::Result<(), TrySendError<Outgoing>> {
         self.outgoing.try_send(command)?;
-        self.notify();
+        notify(&self.wake);
         Ok(())
-    }
-    fn notify(&self) {
-        // One notification per successful enqueue (or shutdown). The counter
-        // coalesces bursts. The worker drains at least one queue capacity per wake.
-        retry_interrupted(|| self.wake.write(1)).expect("owned bridge eventfd");
     }
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.notify();
+        notify(&self.wake);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
+}
+
+fn notify(counter: &EventFd) {
+    retry_interrupted(|| counter.write(1)).expect("owned bridge eventfd");
 }
 
 fn retry_interrupted<T>(mut operation: impl FnMut() -> nix::Result<T>) -> nix::Result<T> {
@@ -130,10 +134,15 @@ fn retry_interrupted<T>(mut operation: impl FnMut() -> nix::Result<T>) -> nix::R
     }
 }
 
-fn drain_incoming(client: &Client, events: &mpsc::Sender<Incoming>) -> Result<bool> {
+fn drain_incoming(
+    client: &Client,
+    events: &mpsc::Sender<Incoming>,
+    ready: &EventFd,
+) -> Result<bool> {
     while let Some(packet) = client.recv(0)? {
         let ending = packet.message["type"].as_str() == Some("SessionEnding");
         events.send(Incoming::Packet(packet.message))?;
+        notify(ready);
         if ending {
             return Ok(true);
         }

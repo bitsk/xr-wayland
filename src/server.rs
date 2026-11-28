@@ -74,7 +74,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io::{Read, Write},
     os::{
-        fd::{FromRawFd, OwnedFd},
+        fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd},
         unix::process::CommandExt,
     },
     process::{Child, Command, Stdio},
@@ -543,7 +543,8 @@ impl State {
             Ok(Err(e)) => {
                 // A short backing file faults inside writev rather than in
                 // Smithay's userspace SIGBUS guard.
-                if e.downcast_ref::<std::io::Error>().and_then(|err| err.raw_os_error())
+                if e.downcast_ref::<std::io::Error>()
+                    .and_then(|err| err.raw_os_error())
                     == Some(libc::EFAULT)
                 {
                     buffer.post_error(wl_shm::Error::InvalidFd, "Bad pool size.");
@@ -576,6 +577,51 @@ impl State {
                     break;
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => bail!("Shell transport stopped"),
+            }
+        }
+        Ok(())
+    }
+    pub fn wait_for_activity(
+        &self,
+        listener: BorrowedFd<'_>,
+        display: BorrowedFd<'_>,
+        until_frame: std::time::Duration,
+    ) -> Result<()> {
+        use nix::errno::Errno;
+        use nix::poll::{PollFd, PollFlags, poll};
+
+        // Retry a full outgoing queue promptly. Otherwise the next frame
+        // callback is the deadline for maintenance without an event source.
+        let timeout = if self.metadata.is_empty() && self.snapshots.is_empty() {
+            until_frame
+        } else {
+            until_frame.min(std::time::Duration::from_millis(2))
+        };
+        let mut sources = vec![
+            PollFd::new(self.bridge.incoming_ready.as_fd(), PollFlags::POLLIN),
+            PollFd::new(listener, PollFlags::POLLIN),
+            PollFd::new(display, PollFlags::POLLIN),
+        ];
+        if let Some(x11) = &self.xwayland_loop {
+            sources.push(PollFd::new(x11.as_fd(), PollFlags::POLLIN));
+        }
+        sources.extend(
+            self.clipboard_reads
+                .iter()
+                .map(|r| PollFd::new(r.fd.as_fd(), PollFlags::POLLIN)),
+        );
+        // Round up so the sub-millisecond remainder never becomes a busy loop.
+        let millis = timeout.as_nanos().div_ceil(1_000_000) as u16;
+        match poll(&mut sources, millis) {
+            Err(Errno::EINTR) => return Ok(()),
+            result => result?,
+        };
+        if sources[0].any() == Some(true) {
+            // The queue was filled before the worker signalled. Only this
+            // thread consumes the counter; a later packet will signal again.
+            match self.bridge.incoming_ready.read() {
+                Ok(_) | Err(Errno::EINTR) => {}
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(())

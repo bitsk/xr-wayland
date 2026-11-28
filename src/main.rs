@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use std::{
     env,
+    os::fd::AsFd,
     path::PathBuf,
     sync::{
         Arc,
@@ -95,6 +96,7 @@ fn run() -> Result<()> {
     let released = env::var_os("XR_SCENE_APPLICATION_SOCKET")
         .map(PathBuf::from)
         .and_then(|socket| socket.parent().map(|parent| parent.join("released")));
+    const FRAME_PERIOD: Duration = Duration::from_millis(16);
     let mut last_frame = Instant::now();
     while !quit.load(Ordering::Relaxed)
         && (o.seconds == 0 || start.elapsed() < Duration::from_secs(o.seconds))
@@ -111,7 +113,7 @@ fn run() -> Result<()> {
         state.dispatch_xwayland()?;
         display.dispatch_clients(&mut state)?;
         state.flush_bridge()?;
-        if last_frame.elapsed() >= Duration::from_millis(16) {
+        if last_frame.elapsed() >= FRAME_PERIOD {
             let visible = !released.as_ref().is_some_and(|marker| marker.is_file());
             state.set_desktop_visible(visible);
             if visible {
@@ -121,7 +123,11 @@ fn run() -> Result<()> {
         }
         state.refresh();
         display.flush_clients()?;
-        std::thread::sleep(Duration::from_millis(2));
+        state.wait_for_activity(
+            listener.as_fd(),
+            display.as_fd(),
+            FRAME_PERIOD.saturating_sub(last_frame.elapsed()),
+        )?;
     }
     state.shutdown();
     drop(listener);
