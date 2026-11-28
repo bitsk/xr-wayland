@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use anyhow::{Context, Result};
+use nix::{
+    errno::Errno,
+    poll::{PollFd, PollFlags, PollTimeout, poll},
+    sys::eventfd::{EfdFlags, EventFd},
+};
 use serde_json::Value;
 use std::{
     os::fd::{AsFd, OwnedFd},
@@ -13,6 +18,8 @@ use std::{
 };
 use xr_shell_protocols::Client;
 
+const QUEUE_DEPTH: usize = 8;
+
 pub struct Outgoing {
     pub kind: &'static str,
     pub payload: Value,
@@ -23,10 +30,11 @@ pub enum Incoming {
     Disconnected(String),
 }
 pub struct Bridge {
-    pub outgoing: SyncSender<Outgoing>,
+    outgoing: SyncSender<Outgoing>,
     pub incoming: Receiver<Incoming>,
     pub generation: String,
     stop: Arc<AtomicBool>,
+    wake: Arc<EventFd>,
     thread: Option<JoinHandle<()>>,
 }
 impl Bridge {
@@ -40,19 +48,32 @@ impl Bridge {
             .as_str()
             .context("missing generation")?
             .to_owned();
-        let (outgoing, commands) = mpsc::sync_channel::<Outgoing>(8);
+        let (outgoing, commands) = mpsc::sync_channel::<Outgoing>(QUEUE_DEPTH);
         let (events, incoming) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
+        let wake = Arc::new(EventFd::from_flags(EfdFlags::EFD_CLOEXEC)?);
+        let worker_wake = Arc::clone(&wake);
         let thread = thread::spawn(move || {
             let result = (|| -> Result<()> {
                 while !worker_stop.load(Ordering::Relaxed) {
+                    let mut sources = [
+                        PollFd::new(client.as_fd(), PollFlags::POLLIN),
+                        PollFd::new(worker_wake.as_fd(), PollFlags::POLLIN),
+                    ];
+                    retry_interrupted(|| poll(&mut sources, PollTimeout::NONE))?;
+                    if sources[1].any() == Some(true) {
+                        retry_interrupted(|| worker_wake.read())?;
+                    }
+                    if worker_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
                     // SessionEnding is ordered before EOF on SOCK_SEQPACKET.
                     // Deliver it before trying another write or reading EOF.
                     if drain_incoming(&client, &events)? {
                         return Ok(());
                     }
-                    if let Ok(command) = commands.try_recv() {
+                    for command in commands.try_iter().take(QUEUE_DEPTH) {
                         let fds: Vec<_> = command.fd.iter().map(|fd| fd.as_fd()).collect();
                         if let Err(error) = client.send(command.kind, command.payload, &fds) {
                             // The peer may close between the read above and this
@@ -63,7 +84,6 @@ impl Bridge {
                             return Err(error);
                         }
                     }
-                    thread::sleep(std::time::Duration::from_millis(1));
                 }
                 Ok(())
             })();
@@ -76,18 +96,36 @@ impl Bridge {
             incoming,
             generation,
             stop,
+            wake,
             thread: Some(thread),
         })
     }
     pub fn try_send(&self, command: Outgoing) -> std::result::Result<(), TrySendError<Outgoing>> {
-        self.outgoing.try_send(command)
+        self.outgoing.try_send(command)?;
+        self.notify();
+        Ok(())
+    }
+    fn notify(&self) {
+        // One notification per successful enqueue (or shutdown). The counter
+        // coalesces bursts. The worker drains at least one queue capacity per wake.
+        retry_interrupted(|| self.wake.write(1)).expect("owned bridge eventfd");
     }
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.notify();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+fn retry_interrupted<T>(mut operation: impl FnMut() -> nix::Result<T>) -> nix::Result<T> {
+    loop {
+        match operation() {
+            Err(Errno::EINTR) => continue,
+            result => return result,
         }
     }
 }
