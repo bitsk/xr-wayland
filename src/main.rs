@@ -90,6 +90,11 @@ fn run() -> Result<()> {
         state.launch(&app, true)?;
     }
     let start = Instant::now();
+    // The session broker and Shell keep this marker for the lifetime of the
+    // immersive handoff, including while the desktop has no OpenXR session.
+    let released = env::var_os("XR_SCENE_APPLICATION_SOCKET")
+        .map(PathBuf::from)
+        .and_then(|socket| socket.parent().map(|parent| parent.join("released")));
     let mut last_frame = Instant::now();
     while !quit.load(Ordering::Relaxed)
         && (o.seconds == 0 || start.elapsed() < Duration::from_secs(o.seconds))
@@ -107,7 +112,11 @@ fn run() -> Result<()> {
         display.dispatch_clients(&mut state)?;
         state.flush_bridge()?;
         if last_frame.elapsed() >= Duration::from_millis(16) {
-            state.send_frames();
+            let visible = !released.as_ref().is_some_and(|marker| marker.is_file());
+            state.set_desktop_visible(visible);
+            if visible {
+                state.send_frames();
+            }
             last_frame = Instant::now();
         }
         state.refresh();

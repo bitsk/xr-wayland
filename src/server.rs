@@ -32,7 +32,9 @@ use smithay::{
         wayland_server::{
             Client, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface},
+            protocol::{
+                wl_buffer::WlBuffer, wl_output, wl_seat::WlSeat, wl_shm, wl_surface::WlSurface,
+            },
         },
     },
     utils::{Logical, Rectangle, SERIAL_COUNTER, Serial, Transform},
@@ -165,6 +167,8 @@ pub struct State {
     started: Instant,
     metadata: VecDeque<Outgoing>,
     snapshots: HashMap<u64, Snapshot>,
+    desktop_visible: bool,
+    deferred: HashMap<u64, (WlBuffer, i32, wl_output::Transform)>,
     clipboard_reads: Vec<ClipboardRead>,
     clipboard_requests: Vec<(SelectionTarget, String)>,
     children: Vec<Child>,
@@ -240,6 +244,8 @@ impl State {
             started: Instant::now(),
             metadata: VecDeque::new(),
             snapshots: HashMap::new(),
+            desktop_visible: true,
+            deferred: HashMap::new(),
             clipboard_reads: Vec::new(),
             clipboard_requests: Vec::new(),
             children: Vec::new(),
@@ -339,6 +345,7 @@ impl State {
     }
     fn remove(&mut self, id: u64) {
         if self.surfaces.remove(&id).is_some() {
+            self.release_deferred(id, None);
             self.snapshots.remove(&id);
             self.emit("WindowRemoved", json!({"surface_id":id.to_string()}));
             if self.focus == Some(id) {
@@ -397,6 +404,8 @@ impl State {
             (a.buffer.take(), damaged, a.buffer_scale, a.buffer_transform)
         });
         if matches!(assignment, Some(BufferAssignment::Removed)) {
+            self.release_deferred(id, None);
+            self.snapshots.remove(&id);
             if let Some(s) = self.surfaces.get_mut(&id) {
                 s.mapped = false;
                 s.buffer = None;
@@ -406,6 +415,7 @@ impl State {
         }
         let attached = matches!(assignment, Some(BufferAssignment::NewBuffer(_)));
         if let Some(BufferAssignment::NewBuffer(buffer)) = assignment {
+            self.release_deferred(id, Some(&buffer));
             self.surfaces.get_mut(&id).unwrap().buffer = Some(buffer);
         } else if !damaged {
             return;
@@ -415,6 +425,50 @@ impl State {
         let Some(buffer) = self.surfaces[&id].buffer.clone() else {
             return;
         };
+        // Keep the last attachment owned until display resumes. A damage-only
+        // commit on an already released buffer still needs an immediate copy.
+        if !self.desktop_visible
+            && self.surfaces[&id].mapped
+            && (attached || self.deferred.contains_key(&id))
+        {
+            self.deferred.insert(id, (buffer, scale, transform));
+            return;
+        }
+        self.publish_buffer(id, buffer, scale, transform, attached);
+    }
+
+    fn release_deferred(&mut self, id: u64, replacement: Option<&WlBuffer>) {
+        if self
+            .deferred
+            .get(&id)
+            .is_some_and(|(held, _, _)| Some(held) != replacement)
+            && let Some((held, _, _)) = self.deferred.remove(&id)
+            && held.is_alive()
+        {
+            held.release();
+        }
+    }
+
+    pub fn set_desktop_visible(&mut self, visible: bool) {
+        if self.desktop_visible == visible {
+            return;
+        }
+        self.desktop_visible = visible;
+        if visible {
+            for (id, (buffer, scale, transform)) in std::mem::take(&mut self.deferred) {
+                self.publish_buffer(id, buffer, scale, transform, true);
+            }
+        }
+    }
+
+    fn publish_buffer(
+        &mut self,
+        id: u64,
+        buffer: WlBuffer,
+        scale: i32,
+        transform: wl_output::Transform,
+        attached: bool,
+    ) {
         let snapshot = with_buffer_contents(
             &buffer,
             |ptr, len, b| -> Result<(Vec<u8>, i32, i32, &'static str)> {
@@ -454,7 +508,7 @@ impl State {
             },
         );
         // The snapshot owns the copied bytes before the application reuses its buffer.
-        if attached {
+        if attached && buffer.is_alive() {
             buffer.release();
         }
         match snapshot {

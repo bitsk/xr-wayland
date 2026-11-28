@@ -1,3 +1,9 @@
+xr-wayland (0.1.14) unstable; urgency=medium
+
+  * Defer hidden surface snapshots across immersive desktop handoff.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 03:29:42 +0800
+
 xr-wayland (0.1.13) unstable; urgency=medium
 
   * Recognize immersive launch results without waiting for a desktop window.
