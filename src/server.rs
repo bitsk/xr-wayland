@@ -551,10 +551,7 @@ impl State {
                         }
                     }
                 }
-                ensure!(
-                    rectangles.len() <= 256,
-                    "SHM damage exceeds transport limit of 256 rectangles"
-                );
+                let rectangles = shm_damage::bounded(rectangles, b.width, b.height);
                 // The bounds check covers the last visible byte of the last row.
                 // Seal the private copy while Smithay still owns the mapping.
                 let fd = unsafe {
