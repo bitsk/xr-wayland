@@ -2,6 +2,7 @@
 use crate::bridge::{Bridge, Incoming, Outgoing};
 mod application;
 mod keyboard_focus;
+mod shm_damage;
 mod xwayland;
 use anyhow::{Context, Result, bail, ensure};
 use keyboard_focus::KeyboardFocus;
@@ -41,7 +42,7 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, Damage,
             SubsurfaceCachedState, SurfaceAttributes, TraversalAction, get_parent,
             is_sync_subsurface, with_states, with_surface_tree_downward,
         },
@@ -97,6 +98,7 @@ struct Surface {
     id: u64,
     surface: WlSurface,
     buffer: Option<WlBuffer>,
+    content_shape: Option<ShmShape>,
     top: Option<ToplevelSurface>,
     x11: Option<smithay::xwayland::X11Surface>,
     popup: Option<PopupSurface>,
@@ -121,8 +123,18 @@ struct LaunchRequest {
     exit: Option<String>,
     immersive: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ShmShape {
+    width: i32,
+    height: i32,
+    scale: i32,
+    transform: wl_output::Transform,
+    format: wl_shm::Format,
+}
 struct Snapshot {
     command: Outgoing,
+    damage: Vec<[i32; 4]>,
+    shape: ShmShape,
 }
 struct ClipboardRead {
     bytes: Vec<u8>,
@@ -294,6 +306,7 @@ impl State {
                 id,
                 surface: wl,
                 buffer: None,
+                content_shape: None,
                 top: None,
                 x11: None,
                 popup: None,
@@ -396,12 +409,11 @@ impl State {
             });
             self.surfaces.get_mut(&id).unwrap().popup_position = (offset.x, offset.y);
         }
-        let (assignment, damaged, scale, transform) = with_states(wl, |s| {
+        let (assignment, damage, scale, transform) = with_states(wl, |s| {
             let mut attr = s.cached_state.get::<SurfaceAttributes>();
             let a = attr.current();
-            let damaged = !a.damage.is_empty();
-            a.damage.clear();
-            (a.buffer.take(), damaged, a.buffer_scale, a.buffer_transform)
+            let damage = std::mem::take(&mut a.damage);
+            (a.buffer.take(), damage, a.buffer_scale, a.buffer_transform)
         });
         if matches!(assignment, Some(BufferAssignment::Removed)) {
             self.release_deferred(id, None);
@@ -409,6 +421,7 @@ impl State {
             if let Some(s) = self.surfaces.get_mut(&id) {
                 s.mapped = false;
                 s.buffer = None;
+                s.content_shape = None;
             }
             self.window_state(id);
             return;
@@ -417,7 +430,11 @@ impl State {
         if let Some(BufferAssignment::NewBuffer(buffer)) = assignment {
             self.release_deferred(id, Some(&buffer));
             self.surfaces.get_mut(&id).unwrap().buffer = Some(buffer);
-        } else if !damaged {
+        } else if damage.is_empty()
+            && self.surfaces[&id]
+                .content_shape
+                .is_some_and(|shape| shape.scale == scale && shape.transform == transform)
+        {
             return;
         }
         // A damage-only commit updates the currently attached buffer. Releasing
@@ -434,7 +451,7 @@ impl State {
             self.deferred.insert(id, (buffer, scale, transform));
             return;
         }
-        self.publish_buffer(id, buffer, scale, transform, attached);
+        self.publish_buffer(id, buffer, scale, transform, attached, damage, false);
     }
 
     fn release_deferred(&mut self, id: u64, replacement: Option<&WlBuffer>) {
@@ -456,7 +473,7 @@ impl State {
         self.desktop_visible = visible;
         if visible {
             for (id, (buffer, scale, transform)) in std::mem::take(&mut self.deferred) {
-                self.publish_buffer(id, buffer, scale, transform, true);
+                self.publish_buffer(id, buffer, scale, transform, true, Vec::new(), true);
             }
         }
     }
@@ -468,10 +485,12 @@ impl State {
         scale: i32,
         transform: wl_output::Transform,
         attached: bool,
+        damage: Vec<Damage>,
+        force_full: bool,
     ) {
         let snapshot = with_buffer_contents(
             &buffer,
-            |ptr, len, b| -> Result<(OwnedFd, i32, i32, &'static str)> {
+            |ptr, len, b| -> Result<Option<(OwnedFd, ShmShape, &'static str, Vec<[i32; 4]>)>> {
                 ensure!(
                     b.width > 0
                         && b.height > 0
@@ -494,6 +513,44 @@ impl State {
                     wl_shm::Format::Xrgb8888 => "xrgb8888",
                     _ => bail!("unsupported shm format"),
                 };
+                let shape = ShmShape {
+                    width: b.width,
+                    height: b.height,
+                    scale,
+                    transform,
+                    format: b.format,
+                };
+                let mut rectangles = shm_damage::rectangles(
+                    &damage,
+                    b.width,
+                    b.height,
+                    scale,
+                    force_full || self.surfaces[&id].content_shape != Some(shape),
+                )?;
+                if rectangles.is_empty() {
+                    return Ok(None);
+                }
+                // Preserve changes coalesced out of the bounded bridge queue.
+                let full = [0, 0, b.width, b.height];
+                if let Some(pending) = self.snapshots.get(&id)
+                    && pending.shape == shape
+                    && !rectangles.contains(&full)
+                {
+                    if pending.damage.contains(&full) {
+                        rectangles.clear();
+                        rectangles.push(full);
+                    } else {
+                        for rect in &pending.damage {
+                            if !rectangles.contains(rect) {
+                                rectangles.push(*rect);
+                            }
+                        }
+                    }
+                }
+                ensure!(
+                    rectangles.len() <= 256,
+                    "SHM damage exceeds transport limit of 256 rectangles"
+                );
                 // The bounds check covers the last visible byte of the last row.
                 // Seal the private copy while Smithay still owns the mapping.
                 let fd = unsafe {
@@ -504,7 +561,7 @@ impl State {
                         b.height as usize,
                     )
                 }?;
-                Ok((fd, b.width, b.height, format))
+                Ok(Some((fd, shape, format, rectangles)))
             },
         );
         // The snapshot owns the copied bytes before the application reuses its buffer.
@@ -512,10 +569,13 @@ impl State {
             buffer.release();
         }
         match snapshot {
-            Ok(Ok((fd, width, height, format))) => {
+            Ok(Ok(None)) => {}
+            Ok(Ok(Some((fd, shape, format, rectangles)))) => {
+                let ShmShape { width, height, .. } = shape;
                 let s = self.surfaces.get_mut(&id).unwrap();
-                s.width = width / scale.max(1);
-                s.height = height / scale.max(1);
+                s.content_shape = Some(shape);
+                s.width = width / scale;
+                s.height = height / scale;
                 s.frame += 1;
                 s.commit += 1;
                 s.mapped = true;
@@ -528,7 +588,7 @@ impl State {
                     "buffer_id":buffer_id.to_string(),"frame_id":frame.to_string(),"commit_serial":commit.to_string(),
                     "width_px":width,"height_px":height,"stride_bytes":width*4,"offset_bytes":0,"length_bytes":width*height*4,
                     "fd_index":0,"format":format,"alpha_mode":if format=="argb8888"{"premultiplied"}else{"opaque"},
-                    "colour_space":"srgb","damage_rects":[[0,0,width,height]]});
+                    "colour_space":"srgb","damage_rects":rectangles});
                 self.snapshots.insert(
                     id,
                     Snapshot {
@@ -537,6 +597,8 @@ impl State {
                             payload,
                             fd: Some(fd),
                         },
+                        damage: rectangles,
+                        shape,
                     },
                 );
             }
@@ -548,10 +610,17 @@ impl State {
                     == Some(libc::EFAULT)
                 {
                     buffer.post_error(wl_shm::Error::InvalidFd, "Bad pool size.");
+                } else {
+                    buffer.post_error(
+                        wl_shm::Error::InvalidStride,
+                        format!("SHM buffer rejected: {e:#}"),
+                    );
                 }
-                eprintln!("XR_WAYLAND_BUFFER_REJECTED={e:#}");
             }
-            Err(e) => eprintln!("XR_WAYLAND_BUFFER_ACCESS={e:?}"),
+            Err(e) => buffer.post_error(
+                wl_shm::Error::InvalidFd,
+                format!("SHM buffer access failed: {e:?}"),
+            ),
         }
     }
     pub fn flush_bridge(&mut self) -> Result<()> {
@@ -573,7 +642,13 @@ impl State {
                     self.snapshots_sent += 1;
                 }
                 Err(mpsc::TrySendError::Full(command)) => {
-                    self.snapshots.insert(id, Snapshot { command });
+                    self.snapshots.insert(
+                        id,
+                        Snapshot {
+                            command,
+                            ..snapshot
+                        },
+                    );
                     break;
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => bail!("Shell transport stopped"),
