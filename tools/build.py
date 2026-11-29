@@ -12,15 +12,14 @@ root = Path(__file__).resolve().parents[1]
 build = root / "build/cargo-source"
 build.mkdir(parents=True, exist_ok=True)
 manifest = (root / "Cargo.toml").read_text()
-sibling = root.parent / "xr-shell/protocols"
-installed = Path("/usr/share/cargo/registry/xr-shell-protocols-0.2.0")
-sdk = Path(os.environ.get("XR_SHELL_PROTOCOLS_DIR", sibling if (sibling / "Cargo.toml").is_file() else installed)).resolve()
-if not (sdk / "Cargo.toml").is_file():
-    raise SystemExit("Install librust-xr-shell-protocols-dev 0.2.0 or set XR_SHELL_PROTOCOLS_DIR")
-actual = re.search(r'^version\s*=\s*"([^"]+)"', (sdk / "Cargo.toml").read_text(), re.M).group(1)
-if actual != "0.2.0":
-    raise SystemExit("Expected xr-shell-protocols 0.2.0, found " + actual)
-manifest = manifest.replace('path = "../xr-shell/protocols"', "path = " + json.dumps(str(sdk)))
+for package, subdir, variable in [
+    ("xr-protocols", "protocols", "XR_PROTOCOLS_DIR"),
+    ("xr-component-ipc", "component-ipc", "XR_COMPONENT_IPC_DIR"),
+]:
+    sibling = root.parent / "xr-shell" / subdir
+    installed = Path("/usr/share/cargo/registry") / (package + "-1.0.0")
+    source = Path(os.environ.get(variable, sibling if sibling.is_dir() else installed)).resolve()
+    manifest = manifest.replace(f'path = "../xr-shell/{subdir}"', "path = " + json.dumps(str(source)))
 manifest = manifest.replace('path = "src/main.rs"', "path = " + json.dumps(str(root / "src/main.rs")))
 (build / "Cargo.toml").write_text(manifest)
 shutil.copyfile(root / "Cargo.lock", build / "Cargo.lock")
@@ -53,7 +52,7 @@ for package in metadata["packages"]:
                     (directory / relative).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(file, directory / relative)
                     texts.append(str(relative))
-    if package["name"] == "xr-shell-protocols" and not texts:
+    if package["name"] in {"xr-component-ipc", "xr-protocols"} and not texts:
         license_file = source.parent / "LICENSE.md"
         if license_file.is_file():
             directory.mkdir(exist_ok=True)
