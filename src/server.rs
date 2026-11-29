@@ -407,7 +407,11 @@ impl State {
                     .current()
                     .location
             });
-            self.surfaces.get_mut(&id).unwrap().popup_position = (offset.x, offset.y);
+            let s = self.surfaces.get_mut(&id).unwrap();
+            if s.popup_position != (offset.x, offset.y) {
+                s.popup_position = (offset.x, offset.y);
+                self.window_state(id);
+            }
         }
         let (assignment, damage, scale, transform) = with_states(wl, |s| {
             let mut attr = s.cached_state.get::<SurfaceAttributes>();
