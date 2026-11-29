@@ -2,13 +2,13 @@ Source: xr-wayland
 Section: x11
 Priority: optional
 Maintainer: bits <bigbits@hackx.cc>
-Build-Depends: debhelper-compat (= 13), cargo (>= 1.88), rustc (>= 1.88), python3, g++, pkg-config, libxkbcommon-dev, librust-xr-shell-protocols-dev (>= 0.3.22), librust-xr-shell-protocols-dev (<< 0.4.0)
+Build-Depends: debhelper-compat (= 13), cargo (>= 1.88), rustc (>= 1.88), python3, g++, pkg-config, libxkbcommon-dev, librust-xr-protocols-dev, librust-xr-component-ipc-dev
 Standards-Version: 4.7.0
 Rules-Requires-Root: no
 
 Package: xr-window-server
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}, python3, libglib2.0-bin, xr-shell (>= 0.2.15)
+Depends: ${shlibs:Depends}, ${misc:Depends}, python3, libglib2.0-bin, xr-desktop-protocol-2
 Recommends: xwayland, mate-terminal
 Description: Private Wayland and Xwayland application server for UKUI XR
  Owns application surfaces, configure serials and seat input on an isolated

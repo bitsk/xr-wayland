@@ -16,7 +16,7 @@ use std::{
     },
     thread::{self, JoinHandle},
 };
-use xr_shell_protocols::Client;
+use xr_component_ipc::Client;
 
 const QUEUE_DEPTH: usize = 8;
 
@@ -42,7 +42,8 @@ impl Bridge {
     pub fn connect(path: &Path) -> Result<Self> {
         let mut client = Client::connect(
             path,
-            "window_server",
+            "surface_provider",
+            xr_protocols::Role::SurfaceProvider,
             &["core.v1", "shm.v1", "focus.v1", "window.v1"],
         )?;
         let generation = client.welcome["component_generation"]

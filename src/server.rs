@@ -555,7 +555,7 @@ impl State {
                 // The bounds check covers the last visible byte of the last row.
                 // Seal the private copy while Smithay still owns the mapping.
                 let fd = unsafe {
-                    xr_shell_protocols::sealed_snapshot(
+                    xr_component_ipc::sealed_snapshot(
                         ptr.add(b.offset as usize),
                         b.width as usize * 4,
                         b.stride as usize,

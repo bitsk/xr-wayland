@@ -91,12 +91,12 @@ rendered the resulting text; target acceptance must inspect the actual client.
 
 ## Debian package
 
-The independent `xr-window-server` package depends on xr-shell >= 0.2.15
+The independent `xr-window-server` package depends on xr-desktop-protocol-2
 and the library versions detected by dpkg-shlibdeps. Xwayland is recommended
 for the optional X11 path. No package script enables services or opens displays.
 
-`tools/build.py` selects the exact xr-shell-protocols 0.2.0 SDK from
-`XR_SHELL_PROTOCOLS_DIR`, the sibling checkout or the installed source SDK in
+`tools/build.py` selects the exact xr-protocols 1.0.0 and xr-component-ipc 1.0.0 SDK from
+`XR_PROTOCOLS_DIR`, the sibling checkout or the installed source SDK in
 `/usr/share/cargo/registry`. Cargo.lock pins Smithay 0.7.0 and the complete
 transitive dependency set. Populate the Cargo cache before an offline build.
 Build with `dpkg-buildpackage -b -us -uc` after installing Build-Depends.
