@@ -6,3 +6,4 @@ printf '%s  %s\n' 740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af
 mkdir "$dest"
 tar -xzf "$archive" -C "$dest" --strip-components=1
 patch -d "$dest" -p1 < "$(dirname "$0")/../upstream/smithay-dmabuf.patch"
+patch -d "$dest" -p1 < "$(dirname "$0")/../upstream/smithay-xwayland-reap.patch"
