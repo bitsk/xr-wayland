@@ -28,9 +28,14 @@ shutil.copyfile(root / "Cargo.lock", build / "Cargo.lock")
 environment = os.environ.copy()
 environment.setdefault("CARGO_TARGET_DIR", str(root / "target"))
 environment.setdefault("CARGO_BUILD_JOBS", "2")
-command = ["cargo", "--manifest-path", str(build / "Cargo.toml"), "--offline", "--locked"]
-subprocess.run([command[0], "build", *command[1:], "--release"], env=environment, check=True)
-metadata = json.loads(subprocess.check_output([command[0], "metadata", *command[1:], "--format-version", "1"], env=environment))
+cargo = ["cargo"]
+if config := environment.get("XR_CARGO_CONFIG"):
+    cargo.extend(["--config", config])
+args = ["--manifest-path", str(build / "Cargo.toml"), "--offline", "--locked"]
+target = environment.get("XR_CARGO_TARGET")
+subprocess.run(cargo + ["build", *args, "--release"] + (["--target", target] if target else []),
+               env=environment, check=True)
+metadata = json.loads(subprocess.check_output(cargo + ["metadata", *args, "--format-version", "1"], env=environment))
 licenses = root / "build/third-party-licenses"
 shutil.rmtree(licenses, ignore_errors=True)
 licenses.mkdir(parents=True)
