@@ -2,15 +2,16 @@
 
 Private Smithay-based Wayland application window service for UKUI XR. The
 `xr-window-server` executable owns Wayland surfaces, configure serials and seat
-input. It sends immutable application SHM snapshots through xr-shell's protocol
-SDK; it creates no OpenXR session and acquires no physical DRM device.
+input. It forwards negotiated DMA-BUF images and explicit timeline points to xr-shell, and packs software clients' SHM damage into sealed snapshots. The compositor selects the render node.
 
 ## Build and launch
 
 Build with Rust 2024, libxkbcommon development files, the checked-in Cargo.lock
-and the fixed sibling `xr-shell/protocols` SDK source:
+and the fixed sibling `xr-shell` SDK source. Prepare the patched Smithay input once per workspace from the upstream crate archive. Keep Cargo outputs on the external build disk.
 
 ```sh
+tools/prepare-smithay "$SMITHAY_CRATE" ../smithay-0.7.0
+export CARGO_TARGET_DIR="${LUMEN_BUILD_ROOT:?}/target"
 cargo build --release --locked --offline
 xr-window-server --shell-socket "$XDG_RUNTIME_DIR/xr-desktop/shell.sock" \
   --socket-name xr-wayland-0 --launch qterminal
@@ -18,7 +19,7 @@ xr-window-server --shell-socket "$XDG_RUNTIME_DIR/xr-desktop/shell.sock" \
 
 `--launch` selects an installed `.desktop` basename. The desktop Exec is parsed
 into argv, never evaluated by a shell. Per-application environment selects the
-private Wayland display and software rendering for the initial SHM path.
+private Wayland display and requests software rendering when the compositor has no negotiated GPU path.
 Applications may also be started externally with the advertised WAYLAND_DISPLAY.
 Use a private session bus when an application has a DBus single-instance path.
 Application children drop the XR owner's effective, permitted, inheritable and
@@ -51,26 +52,25 @@ xr-window-server --xwayland --launch-x11 qterminal \
   --shell-socket "$XDG_RUNTIME_DIR/xr-desktop/shell.sock"
 ```
 
-The service starts Xwayland with software SHM transport and prints its private
+The service enables Xwayland glamor when the compositor supplies DMA-BUF feedback and prints its private
 DISPLAY only after the XWM is ready. Native and X11 launch arguments may be
 combined. X11 map/configure/close and title/class changes use the real XWM. X11
 clipboard and primary selections use the XWM selection FD protocol and the real
 Wayland seat selection. Text payloads are bounded to 60 kB; unfinished transfers
 expire after 3 seconds. Input-method-v2 keyboard grabs are paired with the
-virtual-keyboard-v1 protocol for unconsumed keys. Shell control errors are
-reported without terminating the Wayland application service. Service exit
+virtual-keyboard-v1 protocol for unconsumed keys. Rejected client input is reported to its origin. The service exits on a component protocol failure. Service exit
 terminates and reaps only the child process groups it launched; externally
 started clients are disconnected when the private display closes.
 
 ## Ownership
 
-The service copies `wl_buffer` contents before sending wl_buffer.release. A
-separate SDK worker transmits the owned, write-sealed memfd snapshot with
-SCM_RIGHTS. Its bounded queue and per-surface pending snapshot avoid blocking the
-Wayland dispatch loop on a slow renderer; superseded unsent snapshots drop
-locally. Shell BufferRelease is a different lifetime from application wl_buffer
-release. Only argb8888 premultiplied and xrgb8888 opaque SHM are accepted initially.
-DMA-BUF is not advertised by this version.
+The compositor returns the render device and individually import-tested fourcc, modifier and memory-plane tuples. The service exposes DMA-BUF feedback and DRM syncobj globals together, and resolves Wayland buffer creation after a compositor import reply. Each GPU commit carries indexed memory planes, distinct and shared FD slots, and two opaque timeline descriptors. The acquire eventfd waits for fence submission. The renderer waits for completion before sampling. The release eventfd returns the client buffer after GPU use.
+
+Software windows submit clipped, packed rows through `shm.damage.v1`. The service snapshots the damaged bytes before releasing client storage. Empty damage produces no SHM snapshot. The bounded bridge retains the union of unsent damage.
+
+The dependency patch applies to Smithay 0.7.0, upstream Git `a166cf4c94b5aedc332a65aa1dd753e8148829c3`. The preparation script checks the crate archive SHA-256. In the original DMA-BUF params handler, sending plane 1 before plane 0 causes each descriptor to be assigned the other index in the import callback. The patch preserves the submitted indices and rejects gaps, exposes the flags and opaque timeline point to the external renderer, and retires the per-timeline DRM handle. All other sources remain locked by Cargo. The added APIs use Rust types and existing Linux DRM ioctls.
+
+The teardown regression uses the real window service and the upstream Wayland `simple_window` client. Run `python3 tests/focus-retirement.py "$WINDOW_SERVER" "$SIMPLE_WINDOW"` to exercise both the removed target and an obsolete epoch after a new focus acknowledgement.
 
 Pointer coordinates and popup offsets are parent wl_surface logical pixels,
 without Shell decoration. Key input is Linux evdev; this owner adds 8 for xkb.

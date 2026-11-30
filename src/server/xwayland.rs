@@ -17,7 +17,10 @@ impl State {
         let (xwayland, client) = XWayland::spawn(
             &self.dh,
             None,
-            [("XWAYLAND_NO_GLAMOR", "1")],
+            self.bridge
+                .dmabuf_feedback
+                .is_none()
+                .then_some(("XWAYLAND_NO_GLAMOR", "1")),
             false,
             Stdio::null(),
             Stdio::inherit(),

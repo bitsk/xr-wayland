@@ -1,0 +1,71 @@
+--- a/src/backend/allocator/dmabuf.rs
++++ b/src/backend/allocator/dmabuf.rs
+@@ -251,0 +252,5 @@
++    }
++
++    /// Return the flags supplied for this DMA-BUF.
++    pub fn flags(&self) -> DmabufFlags {
++        self.0.flags
+--- a/src/input/keyboard/mod.rs
++++ b/src/input/keyboard/mod.rs
+@@ -15 +15 @@
+-use tracing::{debug, error, info, info_span, instrument, trace};
++use tracing::{debug, info, info_span, instrument, trace};
+--- a/src/wayland/dmabuf/mod.rs
++++ b/src/wayland/dmabuf/mod.rs
+@@ -1209 +1209,8 @@
+-        for (i, plane) in planes.drain(..).enumerate() {
++        planes.sort_unstable_by_key(|plane| plane.plane_idx);
++        if planes.iter().enumerate().any(|(i, plane)| plane.plane_idx as usize != i) {
++            params.post_error(zwp_linux_buffer_params_v1::Error::Incomplete,
++                              "non-contiguous DMA-BUF plane indices");
++            return None;
++        }
++        for plane in planes.drain(..) {
++            let index = plane.plane_idx;
+@@ -1212 +1219 @@
+-            buf.add_plane(plane.into(), i as u32, offset, stride);
++            buf.add_plane(plane.into(), index, offset, stride);
+--- a/src/wayland/drm_syncobj/sync_point.rs
++++ b/src/wayland/drm_syncobj/sync_point.rs
+@@ -73,0 +74,10 @@
++impl Drop for DrmTimelineDeviceSpecific {
++    fn drop(&mut self) {
++        if let Some(device) = self.device.upgrade() {
++            if let Err(error) = device.destroy_syncobj(self.syncobj) {
++                tracing::error!(%error, "destroy DRM timeline handle");
++            }
++        }
++    }
++}
++
+@@ -115,0 +126,14 @@
++    /// Opaque DRM timeline FD and point for delegation to an external renderer.
++    pub fn timeline_point(&self) -> (BorrowedFd<'_>, u64) {
++        (self.timeline.0.timeline_fd.as_fd(), self.point)
++    }
++
++    /// Notify an external renderer when the producer has submitted this fence.
++    pub fn submitted_eventfd(&self) -> io::Result<OwnedFd> {
++        let fd = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK)?;
++        let ctx = self.timeline.0.dev_ctx.lock().unwrap();
++        let device = ctx.device.upgrade().ok_or(io::ErrorKind::NotConnected)?;
++        device.syncobj_eventfd(ctx.syncobj, self.point, fd.as_fd(), true)?;
++        Ok(fd)
++    }
++
+--- a/src/wayland/seat/keyboard.rs
++++ b/src/wayland/seat/keyboard.rs
+@@ -3 +3 @@
+-use tracing::{error, instrument, trace, warn};
++use tracing::{instrument, trace, warn};
+--- a/src/wayland/shm/pool.rs
++++ b/src/wayland/shm/pool.rs
+@@ -303 +303 @@
+-            action.sa_sigaction = sigbus_handler as _;
++            action.sa_sigaction = sigbus_handler as *const () as _;
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -115 +115 @@
+-use tracing::{debug, debug_span, error, info, trace, warn};
++use tracing::{debug, debug_span, info, trace, warn};

@@ -35,7 +35,15 @@ pub(super) fn rectangles(
 /// Keep transport metadata bounded by coalescing only within local grid cells.
 /// Damage is a conservative coverage region, so these envelopes remain valid.
 pub(super) fn bounded(rectangles: Vec<[i32; 4]>, width: i32, height: i32) -> Vec<[i32; 4]> {
-    if rectangles.len() <= 256 {
+    let full = [0, 0, width, height];
+    if rectangles.contains(&full) {
+        return vec![full];
+    }
+    let packed_pixels: i64 = rectangles
+        .iter()
+        .map(|r| i64::from(r[2]) * i64::from(r[3]))
+        .sum();
+    if rectangles.len() <= 256 && packed_pixels <= i64::from(width) * i64::from(height) {
         return rectangles;
     }
     let tile_width = (width + 15) / 16;
@@ -82,6 +90,19 @@ mod tests {
             );
         }
         assert!(bounded(Vec::new(), 256, 256).is_empty());
+    }
+
+    #[test]
+    fn repeated_overlap_never_packs_more_than_the_full_buffer() {
+        let size = 512;
+        let damage = vec![[0, 0, 511, 512]; 255];
+        let bounded_damage = bounded(damage, size, size);
+        let pixels: i32 = bounded_damage.iter().map(|r| r[2] * r[3]).sum();
+        assert_eq!(pixels, 511 * 512);
+        assert_eq!(
+            bounded(vec![[1, 1, 2, 2], [0, 0, size, size]], size, size),
+            [[0, 0, size, size]]
+        );
     }
 
     #[test]

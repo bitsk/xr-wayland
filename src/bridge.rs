@@ -23,7 +23,7 @@ const QUEUE_DEPTH: usize = 8;
 pub struct Outgoing {
     pub kind: &'static str,
     pub payload: Value,
-    pub fd: Option<OwnedFd>,
+    pub fds: Vec<OwnedFd>,
 }
 pub enum Incoming {
     Packet(Value),
@@ -33,6 +33,7 @@ pub struct Bridge {
     outgoing: SyncSender<Outgoing>,
     pub incoming: Receiver<Incoming>,
     pub generation: String,
+    pub dmabuf_feedback: Option<xr_component_ipc::DmabufFeedback>,
     stop: Arc<AtomicBool>,
     wake: Arc<EventFd>,
     pub incoming_ready: Arc<EventFd>,
@@ -44,12 +45,17 @@ impl Bridge {
             path,
             "surface_provider",
             xr_protocols::Role::SurfaceProvider,
-            &["core.v1", "shm.v1", "focus.v1", "window.v1"],
+            &["core.v1", "shm.damage.v1", "focus.v1", "window.v1"],
         )?;
         let generation = client.welcome["component_generation"]
             .as_str()
             .context("missing generation")?
             .to_owned();
+        let feedback = client
+            .welcome
+            .get("dmabuf_feedback")
+            .context("missing compositor DMA-BUF feedback")?;
+        let dmabuf_feedback = serde::Deserialize::deserialize(feedback)?;
         let (outgoing, commands) = mpsc::sync_channel::<Outgoing>(QUEUE_DEPTH);
         let (events, incoming) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -78,7 +84,7 @@ impl Bridge {
                         return Ok(());
                     }
                     for command in commands.try_iter().take(QUEUE_DEPTH) {
-                        let fds: Vec<_> = command.fd.iter().map(|fd| fd.as_fd()).collect();
+                        let fds: Vec<_> = command.fds.iter().map(|fd| fd.as_fd()).collect();
                         if let Err(error) = client.send(command.kind, command.payload, &fds) {
                             // The peer may close between the read above and this
                             // write, while its final SessionEnding is still queued.
@@ -100,6 +106,7 @@ impl Bridge {
             outgoing,
             incoming,
             generation,
+            dmabuf_feedback,
             stop,
             wake,
             incoming_ready,

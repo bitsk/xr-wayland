@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::bridge::{Bridge, Incoming, Outgoing};
 mod application;
+mod dmabuf;
 mod keyboard_focus;
 mod shm_damage;
 mod xwayland;
@@ -115,6 +116,13 @@ struct Surface {
     popup_position: (i32, i32),
     mapped: bool,
 }
+#[derive(PartialEq, Eq)]
+enum WindowResult {
+    Applied,
+    ImmersiveLaunch,
+    SurfaceRemoved,
+}
+
 struct LaunchRequest {
     origin: Value,
     app_id: String,
@@ -153,6 +161,7 @@ pub struct State {
     kde_decoration: KdeDecorationState,
     kde_mode_requests: HashMap<smithay::reexports::wayland_server::backend::ObjectId, u32>,
     shm: ShmState,
+    gpu_buffers: dmabuf::Buffers,
     seat_state: SeatState<Self>,
     seat: Seat<Self>,
     data_device: DataDeviceState,
@@ -174,6 +183,7 @@ pub struct State {
     next_surface: u64,
     next_buffer: u64,
     focus_epoch: u64,
+    retired_focus: Option<(u64, u64)>,
     focus: Option<u64>,
     pointer_at: (f64, f64),
     started: Instant,
@@ -197,6 +207,7 @@ impl State {
         let compositor = CompositorState::new::<Self>(&dh);
         let xdg = XdgShellState::new::<Self>(&dh);
         let shm = ShmState::new::<Self>(&dh, []);
+        let gpu_buffers = dmabuf::Buffers::new(&dh, bridge.dmabuf_feedback.as_ref())?;
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "xr-seat");
         seat.add_keyboard(XkbConfig::default(), 250, 30)?;
@@ -229,6 +240,7 @@ impl State {
             kde_decoration: KdeDecorationState::new::<Self>(&dh, KdeDefaultMode::Server),
             kde_mode_requests: HashMap::new(),
             shm,
+            gpu_buffers,
             seat_state,
             seat,
             data_device: DataDeviceState::new::<Self>(&dh),
@@ -251,6 +263,7 @@ impl State {
             next_surface: 1,
             next_buffer: 1,
             focus_epoch: 0,
+            retired_focus: None,
             focus: None,
             pointer_at: (0.0, 0.0),
             started: Instant::now(),
@@ -284,7 +297,7 @@ impl State {
         self.metadata.push_back(Outgoing {
             kind,
             payload,
-            fd: None,
+            fds: Vec::new(),
         });
     }
     fn id_for(&self, wl: &WlSurface) -> Option<u64> {
@@ -362,6 +375,7 @@ impl State {
             self.snapshots.remove(&id);
             self.emit("WindowRemoved", json!({"surface_id":id.to_string()}));
             if self.focus == Some(id) {
+                self.retired_focus = Some((self.focus_epoch, id));
                 self.apply_focus(None);
                 self.focus = None;
             }
@@ -446,6 +460,21 @@ impl State {
         let Some(buffer) = self.surfaces[&id].buffer.clone() else {
             return;
         };
+        if let Ok(image) = smithay::wayland::dmabuf::get_dmabuf(&buffer) {
+            if attached {
+                let result = if transform != wl_output::Transform::Normal {
+                    Err(anyhow::anyhow!(
+                        "unsupported DMA-BUF transform {transform:?}"
+                    ))
+                } else {
+                    self.publish_gpu_buffer(id, wl, &buffer, image, scale)
+                };
+                if let Err(error) = result {
+                    buffer.post_error(0u32, format!("DMA-BUF submission: {error:#}"));
+                }
+            }
+            return;
+        }
         // Keep the last attachment owned until display resumes. A damage-only
         // commit on an already released buffer still needs an immediate copy.
         if !self.desktop_visible
@@ -557,9 +586,8 @@ impl State {
                 let fd = unsafe {
                     xr_component_ipc::sealed_snapshot(
                         ptr.add(b.offset as usize),
-                        b.width as usize * 4,
                         b.stride as usize,
-                        b.height as usize,
+                        &rectangles,
                     )
                 }?;
                 Ok(Some((fd, shape, format, rectangles)))
@@ -587,7 +615,7 @@ impl State {
                 self.next_buffer += 1;
                 let payload = json!({"window_server_generation":self.bridge.generation,"surface_id":id.to_string(),
                     "buffer_id":buffer_id.to_string(),"frame_id":frame.to_string(),"commit_serial":commit.to_string(),
-                    "width_px":width,"height_px":height,"stride_bytes":width*4,"offset_bytes":0,"length_bytes":width*height*4,
+                    "width_px":width,"height_px":height,"length_bytes":rectangles.iter().map(|r|i64::from(r[2])*i64::from(r[3])*4).sum::<i64>(),
                     "fd_index":0,"format":format,"alpha_mode":if format=="argb8888"{"premultiplied"}else{"opaque"},
                     "colour_space":"srgb","damage_rects":rectangles});
                 self.snapshots.insert(
@@ -596,7 +624,7 @@ impl State {
                         command: Outgoing {
                             kind: "ShmBufferCommit",
                             payload,
-                            fd: Some(fd),
+                            fds: vec![fd],
                         },
                         damage: rectangles,
                         shape,
@@ -658,7 +686,7 @@ impl State {
         Ok(())
     }
     pub fn wait_for_activity(
-        &self,
+        &mut self,
         listener: BorrowedFd<'_>,
         display: BorrowedFd<'_>,
         until_frame: std::time::Duration,
@@ -686,6 +714,8 @@ impl State {
                 .iter()
                 .map(|r| PollFd::new(r.fd.as_fd(), PollFlags::POLLIN)),
         );
+        let gpu_start = sources.len();
+        sources.extend(self.gpu_buffers.poll_fds());
         // Round up so the sub-millisecond remainder never becomes a busy loop.
         let millis = timeout.as_nanos().div_ceil(1_000_000) as u16;
         match poll(&mut sources, millis) {
@@ -700,7 +730,19 @@ impl State {
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(())
+        let mut ready = Vec::new();
+        for (i, fd) in sources[gpu_start..].iter().enumerate() {
+            let events = fd.revents().context("unknown GPU eventfd poll flags")?;
+            ensure!(
+                !events.intersects(PollFlags::POLLNVAL | PollFlags::POLLERR | PollFlags::POLLHUP),
+                "GPU sync eventfd failed: {events:?}"
+            );
+            if events.contains(PollFlags::POLLIN) {
+                ready.push(i);
+            }
+        }
+        drop(sources);
+        self.pump_gpu_events(ready)
     }
     pub fn dispatch_bridge(&mut self) -> Result<()> {
         while let Ok(event) = self.bridge.incoming.try_recv() {
@@ -717,6 +759,7 @@ impl State {
                             self.quit_requested = true;
                             return Ok(());
                         }
+                        "DmabufImportResult" => self.import_complete(p)?,
                         "BufferRelease" => self.releases += 1,
                         "FocusChanged" | "SurfaceInput" | "WindowIntent" => {
                             let kind = message["type"].as_str().unwrap();
@@ -736,7 +779,12 @@ impl State {
                                     p["origin_component_id"].as_str(),
                                     p["origin_request_id"].as_str(),
                                 ) {
-                                    let mut response = json!({"origin_component_id":origin_component,"origin_request_id":origin_request,"operation":kind,"success":result.is_ok()});
+                                    let cancelled =
+                                        matches!(result, Ok(WindowResult::SurfaceRemoved));
+                                    let mut response = json!({"origin_component_id":origin_component,"origin_request_id":origin_request,"operation":kind,"success":result.is_ok() && !cancelled});
+                                    if cancelled {
+                                        response["message"] = "surface_removed".into();
+                                    }
                                     if let Err(error) = &result {
                                         response["message"] = format!("{error:#}").into();
                                     }
@@ -751,7 +799,10 @@ impl State {
                                                 .then(|| self.children.last().unwrap().id()),
                                             started: Instant::now(),
                                             exit: None,
-                                            immersive: result.as_ref().is_ok_and(|value| *value),
+                                            immersive: matches!(
+                                                result,
+                                                Ok(WindowResult::ImmersiveLaunch)
+                                            ),
                                         });
                                     } else {
                                         self.emit("RequestResult", response);
@@ -785,7 +836,7 @@ impl State {
                             }
                             self.emit("ClipboardChanged",json!({"mime_type":"text/plain;charset=utf-8","text":text,"origin":"shell"}));
                         }
-                        "Error" => eprintln!("XR_WAYLAND_SHELL_ERROR={p}"),
+                        "Error" => bail!("shell rejected window-service request: {p}"),
                         _ => {}
                     }
                 }
@@ -793,11 +844,19 @@ impl State {
         }
         Ok(())
     }
-    fn handle_window_message(&mut self, kind: &str, p: &Value) -> Result<bool> {
+    fn handle_window_message(&mut self, kind: &str, p: &Value) -> Result<WindowResult> {
         match kind {
-            "FocusChanged" => self.focus_changed_message(p).map(|()| false),
-            "SurfaceInput" => self.surface_input(p).map(|()| false),
-            "WindowIntent" => self.window_intent(p),
+            "FocusChanged" => self
+                .focus_changed_message(p)
+                .map(|()| WindowResult::Applied),
+            "SurfaceInput" => self.surface_input(p),
+            "WindowIntent" => self.window_intent(p).map(|immersive| {
+                if immersive {
+                    WindowResult::ImmersiveLaunch
+                } else {
+                    WindowResult::Applied
+                }
+            }),
             _ => unreachable!(),
         }
     }
@@ -814,6 +873,7 @@ impl State {
         let valid = requested.is_none_or(|id| self.surfaces.contains_key(&id));
         self.focus_epoch = epoch;
         if valid {
+            self.retired_focus = None;
             self.apply_focus(requested);
             self.focus = requested;
         }
@@ -845,7 +905,7 @@ impl State {
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
     }
-    fn surface_input(&mut self, p: &Value) -> Result<()> {
+    fn surface_input(&mut self, p: &Value) -> Result<WindowResult> {
         let epoch = p["focus_epoch"]
             .as_str()
             .context("missing input focus epoch")?
@@ -854,6 +914,10 @@ impl State {
             .as_str()
             .context("missing input surface")?
             .parse::<u64>()?;
+        if self.retired_focus == Some((epoch, id)) {
+            self.emit("SurfaceInputCancelled",json!({"surface_id":id.to_string(),"focus_epoch":epoch.to_string(),"reason":"surface_removed"}));
+            return Ok(WindowResult::SurfaceRemoved);
+        }
         ensure!(
             epoch == self.focus_epoch && self.focus == Some(id),
             "stale input focus"
@@ -947,7 +1011,7 @@ impl State {
             }
             _ => bail!("unsupported surface input"),
         }
-        Ok(())
+        Ok(WindowResult::Applied)
     }
     fn window_intent(&mut self, p: &Value) -> Result<bool> {
         let intent = p["intent"].as_str().context("missing intent")?;
@@ -1106,11 +1170,14 @@ impl State {
             .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("QT_QPA_PLATFORM", "wayland")
             .env("QT_WAYLAND_SHELL_INTEGRATION", "xdg-shell")
-            .env("QT_QUICK_BACKEND", "software")
             .env("GDK_BACKEND", "wayland")
-            .env("GSK_RENDERER", "cairo")
             .env("GTK_CSD", "0")
             .stdin(Stdio::null());
+        if self.bridge.dmabuf_feedback.is_none() {
+            command
+                .env("QT_QUICK_BACKEND", "software")
+                .env("GSK_RENDERER", "cairo");
+        }
         // Some Wayland clients also query X11 desktop services. Keep that display
         // available without changing their explicitly selected QPA/GDK backend.
         if let Some(display) = &self.x11_display {
@@ -1456,6 +1523,16 @@ impl CompositorHandler for State {
                 .unwrap()
                 .compositor_state
         }
+    }
+    fn new_surface(&mut self, surface: &WlSurface) {
+        if self.bridge.dmabuf_feedback.is_none() {
+            return;
+        }
+        smithay::wayland::compositor::add_pre_commit_hook::<Self, _>(surface, |state, _, wl| {
+            if let Err(error) = state.before_gpu_commit(wl) {
+                wl.post_error(0u32, format!("DMA-BUF acquire: {error:#}"));
+            }
+        });
     }
     fn commit(&mut self, surface: &WlSurface) {
         self.popups.commit(surface);

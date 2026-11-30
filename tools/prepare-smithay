@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+archive=${1:?expected the upstream smithay-0.7.0.crate archive}
+dest=${2:?expected an unused external source directory}
+printf '%s  %s\n' 740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98 "$archive" | sha256sum -c -
+mkdir "$dest"
+tar -xzf "$archive" -C "$dest" --strip-components=1
+patch -d "$dest" -p1 < "$(dirname "$0")/../upstream/smithay-dmabuf.patch"

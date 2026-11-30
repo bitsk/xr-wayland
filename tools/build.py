@@ -12,6 +12,8 @@ root = Path(__file__).resolve().parents[1]
 build = root / "build/cargo-source"
 build.mkdir(parents=True, exist_ok=True)
 manifest = (root / "Cargo.toml").read_text()
+smithay = (root.parent / "smithay-0.7.0").resolve()
+manifest = manifest.replace('path = "../smithay-0.7.0"', "path = " + json.dumps(str(smithay)))
 for package, subdir, variable in [
     ("xr-protocols", "protocols", "XR_PROTOCOLS_DIR"),
     ("xr-component-ipc", "component-ipc", "XR_COMPONENT_IPC_DIR"),
