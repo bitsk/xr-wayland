@@ -18,10 +18,10 @@ for package, subdir, variable in [
     ("xr-protocols", "protocols", "XR_PROTOCOLS_DIR"),
     ("xr-component-ipc", "component-ipc", "XR_COMPONENT_IPC_DIR"),
 ]:
-    sibling = root.parent / "xr-shell" / subdir
+    sibling = root.parent / "xr-protocols" / subdir
     installed = Path("/usr/share/cargo/registry") / (package + "-1.0.0")
     source = Path(os.environ.get(variable, sibling if sibling.is_dir() else installed)).resolve()
-    manifest = manifest.replace(f'path = "../xr-shell/{subdir}"', "path = " + json.dumps(str(source)))
+    manifest = manifest.replace(f'path = "../xr-protocols/{subdir}"', "path = " + json.dumps(str(source)))
 manifest = manifest.replace('path = "src/main.rs"', "path = " + json.dumps(str(root / "src/main.rs")))
 (build / "Cargo.toml").write_text(manifest)
 shutil.copyfile(root / "Cargo.lock", build / "Cargo.lock")

@@ -7,7 +7,7 @@ input. It forwards negotiated DMA-BUF images and explicit timeline points to xr-
 ## Build and launch
 
 Build with Rust 2024, libxkbcommon development files, the checked-in Cargo.lock
-and the fixed sibling `xr-shell` SDK source. Prepare the patched Smithay input once per workspace from the upstream crate archive. Keep Cargo outputs on the external build disk.
+and the fixed sibling `xr-protocols` SDK source. Prepare the patched Smithay input once per workspace from the upstream crate archive. Keep Cargo outputs in the shared NVMe build directory.
 
 ```sh
 tools/prepare-smithay "$SMITHAY_CRATE" ../smithay-0.7.0
@@ -96,7 +96,7 @@ and the library versions detected by dpkg-shlibdeps. Xwayland is recommended
 for the optional X11 path. No package script enables services or opens displays.
 
 `tools/build.py` selects the exact xr-protocols 1.0.0 and xr-component-ipc 1.0.0 SDK from
-`XR_PROTOCOLS_DIR`, the sibling checkout or the installed source SDK in
+`XR_PROTOCOLS_DIR` and `XR_COMPONENT_IPC_DIR`, the sibling `xr-protocols` checkout or the installed source SDK in
 `/usr/share/cargo/registry`. Cargo.lock pins Smithay 0.7.0 and the complete
 transitive dependency set. Populate the Cargo cache before an offline build.
 Build with `dpkg-buildpackage -b -us -uc` after installing Build-Depends.
