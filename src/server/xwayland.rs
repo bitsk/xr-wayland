@@ -11,6 +11,16 @@ use smithay::{
 };
 
 impl State {
+    fn set_x11_fullscreen(&mut self, window: &X11Surface, fullscreen: bool) {
+        if let Err(error) = window.set_fullscreen(fullscreen) {
+            eprintln!("XR_XWM_FULLSCREEN={error}");
+            return;
+        }
+        if let Some(id) = window.wl_surface().and_then(|surface| self.id_for(&surface)) {
+            self.window_state(id);
+        }
+    }
+
     pub fn start_xwayland(&mut self) -> Result<()> {
         let event_loop = EventLoop::<Self>::try_new()?;
         let handle = event_loop.handle();
@@ -204,6 +214,12 @@ impl XwmHandler for State {
                 self.window_state(id);
             }
         }
+    }
+    fn fullscreen_request(&mut self, _: XwmId, window: X11Surface) {
+        self.set_x11_fullscreen(&window, true);
+    }
+    fn unfullscreen_request(&mut self, _: XwmId, window: X11Surface) {
+        self.set_x11_fullscreen(&window, false);
     }
     fn allow_selection_access(&mut self, _: XwmId, _: SelectionTarget) -> bool {
         true

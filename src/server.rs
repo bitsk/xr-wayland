@@ -115,6 +115,7 @@ struct Surface {
     title: String,
     popup_position: (i32, i32),
     mapped: bool,
+    fullscreen: bool,
 }
 #[derive(PartialEq, Eq)]
 enum WindowResult {
@@ -335,6 +336,7 @@ impl State {
                 title: String::new(),
                 popup_position: (0, 0),
                 mapped: false,
+                fullscreen: false,
             },
         );
         id
@@ -359,10 +361,11 @@ impl State {
         } else {
             s.role == "toplevel"
         };
+        let fullscreen = s.x11.as_ref().map_or(s.fullscreen, |x11| x11.is_fullscreen());
         self.emit("WindowState", json!({"surface_id":id.to_string(),"app_id":s.app_id,"title":s.title,
             "width":s.width,"height":s.height,"configured_width":s.configured.0,"configured_height":s.configured.1,
             "acked_configure":s.ack.to_string(),"parent_surface_id":s.parent.map(|v|v.to_string()),
-            "role":s.role,"window_controls":window_controls,
+            "role":s.role,"window_controls":window_controls,"fullscreen":fullscreen,
             "x11_override_redirect":s.x11.as_ref().map(|x|x.is_override_redirect()),
             "x11_window_type":s.x11.as_ref().map(|x|format!("{:?}",x.window_type())),
             "client_side_decorated":s.x11.as_ref().map(|x|x.is_decorated()),
@@ -440,6 +443,7 @@ impl State {
                 s.mapped = false;
                 s.buffer = None;
                 s.content_shape = None;
+                s.fullscreen = false;
             }
             self.window_state(id);
             return;
@@ -1658,13 +1662,26 @@ impl XdgShellHandler for State {
     }
     fn ack_configure(&mut self, wl: WlSurface, configure: Configure) {
         if let Some(id) = self.id_for(&wl) {
+            let surface = self.surfaces.get_mut(&id).unwrap();
             let serial = match configure {
-                Configure::Toplevel(c) => c.serial,
+                Configure::Toplevel(c) => {
+                    surface.fullscreen = c.state.states.contains(xdg_toplevel::State::Fullscreen);
+                    c.serial
+                }
                 Configure::Popup(c) => c.serial,
             };
-            self.surfaces.get_mut(&id).unwrap().ack = serial.into();
+            surface.ack = serial.into();
             self.window_state(id);
         }
+    }
+    fn fullscreen_request(&mut self, top: ToplevelSurface, _: Option<wl_output::WlOutput>) {
+        // The XR window keeps the dimensions assigned by HyperSpace.
+        top.with_pending_state(|state| state.states.set(xdg_toplevel::State::Fullscreen));
+        top.send_configure();
+    }
+    fn unfullscreen_request(&mut self, top: ToplevelSurface) {
+        top.with_pending_state(|state| state.states.unset(xdg_toplevel::State::Fullscreen));
+        top.send_configure();
     }
     fn toplevel_destroyed(&mut self, top: ToplevelSurface) {
         if let Some(id) = self.id_for(top.wl_surface()) {
