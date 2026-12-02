@@ -54,6 +54,80 @@ enum Completion {
     Finished(WlBuffer),
 }
 
+/// Convert the committed logical region into a conservative buffer-space mask.
+fn opaque_cells(
+    region: Option<&smithay::wayland::compositor::RegionAttributes>,
+    width: i32,
+    height: i32,
+    scale: i32,
+) -> [u32; 2] {
+    use smithay::wayland::compositor::RectangleKind;
+    let Some(region) = region else { return [0; 2] };
+    let (w, h, factor) = (i64::from(width), i64::from(height), i64::from(scale));
+    let mut mask = 0u64;
+    for (kind, rect) in &region.rects {
+        let x0 = i64::from(rect.loc.x) * factor;
+        let y0 = i64::from(rect.loc.y) * factor;
+        let x1 = x0 + i64::from(rect.size.w) * factor;
+        let y1 = y0 + i64::from(rect.size.h) * factor;
+        for row in 0..8 {
+            let top = (row * h + 7) / 8;
+            let bottom = ((row + 1) * h + 7) / 8;
+            for col in 0..8 {
+                let left = (col * w + 7) / 8;
+                let right = ((col + 1) * w + 7) / 8;
+                if left == right || top == bottom {
+                    continue;
+                }
+                let bit = 1u64 << (row * 8 + col);
+                match kind {
+                    RectangleKind::Add
+                        if x0 <= left && right <= x1 && y0 <= top && bottom <= y1 =>
+                    {
+                        mask |= bit
+                    }
+                    RectangleKind::Subtract
+                        if x0 < right && left < x1 && y0 < bottom && top < y1 =>
+                    {
+                        mask &= !bit
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    [mask as u32, (mask >> 32) as u32]
+}
+
+#[cfg(test)]
+mod opaque_tests {
+    use super::opaque_cells;
+    use smithay::utils::Rectangle;
+    use smithay::wayland::compositor::{RectangleKind, RegionAttributes};
+
+    #[test]
+    fn scaled_regions_only_certify_whole_cells_and_ordered_add_restores_them() {
+        let mut r = RegionAttributes::default();
+        r.rects.push((
+            RectangleKind::Add,
+            Rectangle::new((0, 0).into(), (32, 32).into()),
+        ));
+        assert_eq!(opaque_cells(Some(&r), 64, 64, 2), [u32::MAX; 2]);
+        let cell = Rectangle::new((7, 11).into(), (1, 1).into());
+        r.rects.push((RectangleKind::Subtract, cell));
+        let partial = [u32::MAX ^ (1 << 17), u32::MAX];
+        assert_eq!(opaque_cells(Some(&r), 64, 64, 2), partial);
+        r.rects.push((RectangleKind::Add, cell));
+        assert_eq!(opaque_cells(Some(&r), 64, 64, 2), partial);
+        r.rects.push((
+            RectangleKind::Add,
+            Rectangle::new((4, 8).into(), (4, 4).into()),
+        ));
+        assert_eq!(opaque_cells(Some(&r), 64, 64, 2), [u32::MAX; 2]);
+        assert_eq!(opaque_cells(None, 64, 64, 2), [0; 2]);
+    }
+}
+
 impl Buffers {
     pub fn new(dh: &DisplayHandle, feedback: Option<&DmabufFeedback>) -> Result<Self> {
         let mut dmabuf = DmabufState::new();
@@ -352,6 +426,16 @@ impl State {
             .context("DMA-BUF commit missing release point")?;
         let done = release.eventfd()?;
         let (mut payload, mut fds) = image_message(image)?;
+        payload["opaque_cells"] = with_states(wl, |st| {
+            let mut state = st.cached_state.get::<SurfaceAttributes>();
+            let mask = opaque_cells(
+                state.current().opaque_region.as_ref(),
+                image.size().w,
+                image.size().h,
+                scale,
+            );
+            serde_json::json!(mask)
+        });
         payload["acquire"] = serde_json::to_value(append_point(&mut fds, &acquire)?)?;
         payload["release"] = serde_json::to_value(append_point(&mut fds, &release)?)?;
         let surface = self.surfaces.get_mut(&id).unwrap();
