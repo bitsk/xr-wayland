@@ -52,7 +52,12 @@ xr-window-server --xwayland --launch-x11 qterminal \
   --shell-socket "$XDG_RUNTIME_DIR/xr-desktop/shell.sock"
 ```
 
-The service enables Xwayland glamor when the compositor supplies DMA-BUF feedback and prints its private
+With `--xwayland` the service enables Xwayland glamor when the compositor supplies DMA-BUF feedback.
+The MIX profile selects `--xwayland=shm` for its packaged Xwayland 24.1.12. That
+producer submits implicitly synchronized desktop pixmaps on Turnip. Its X11
+windows use SHM damage and DRI3 is disabled for that X server. Native Wayland
+clients continue to negotiate explicit DMA-BUF and OpenXR clients use their runtime swapchains.
+The service prints its private
 DISPLAY only after the XWM is ready. Native and X11 launch arguments may be
 combined. X11 map/configure/close and title/class changes use the real XWM. X11
 clipboard and primary selections use the XWM selection FD protocol and the real

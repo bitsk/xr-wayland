@@ -21,16 +21,14 @@ impl State {
         }
     }
 
-    pub fn start_xwayland(&mut self) -> Result<()> {
+    pub(crate) fn start_xwayland(&mut self, mode: crate::XwaylandMode) -> Result<()> {
         let event_loop = EventLoop::<Self>::try_new()?;
         let handle = event_loop.handle();
+        let shm = matches!(mode, crate::XwaylandMode::Shm) || self.bridge.dmabuf_feedback.is_none();
         let (xwayland, client) = XWayland::spawn(
             &self.dh,
             None,
-            self.bridge
-                .dmabuf_feedback
-                .is_none()
-                .then_some(("XWAYLAND_NO_GLAMOR", "1")),
+            shm.then_some(("XWAYLAND_NO_GLAMOR", "1")),
             false,
             Stdio::null(),
             Stdio::inherit(),
@@ -47,6 +45,7 @@ impl State {
                         state.xwm = Some(wm);
                         state.x11_display = Some(format!(":{display_number}"));
                         println!("XR_XWAYLAND_DISPLAY=:{display_number}");
+                        println!("XR_XWAYLAND_RENDERER={}", if shm { "shm" } else { "auto" });
                     }
                     Err(error) => eprintln!("XR_XWAYLAND_WM_ERROR={error}"),
                 },

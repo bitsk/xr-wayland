@@ -14,13 +14,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy)]
+enum XwaylandMode {
+    Auto,
+    Shm,
+}
+
 struct Options {
     socket_name: String,
     shell_socket: PathBuf,
     seconds: u64,
     launch: Vec<String>,
     launch_x11: Vec<String>,
-    xwayland: bool,
+    xwayland: Option<XwaylandMode>,
 }
 fn options() -> Result<Options> {
     let runtime = env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?;
@@ -30,7 +36,7 @@ fn options() -> Result<Options> {
         seconds: 0,
         launch: Vec::new(),
         launch_x11: Vec::new(),
-        xwayland: false,
+        xwayland: None,
     };
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -43,13 +49,14 @@ fn options() -> Result<Options> {
             "--launch" => o
                 .launch
                 .push(args.next().context("missing desktop app ID")?),
-            "--xwayland" => o.xwayland = true,
+            "--xwayland" => o.xwayland = Some(XwaylandMode::Auto),
+            "--xwayland=shm" => o.xwayland = Some(XwaylandMode::Shm),
             "--launch-x11" => o
                 .launch_x11
                 .push(args.next().context("missing X11 desktop ID")?),
             "--help" | "-h" => {
                 println!(
-                    "xr-window-server [--socket-name NAME] [--shell-socket PATH] [--seconds N] [--launch DESKTOP_ID] [--xwayland --launch-x11 DESKTOP_ID]"
+                    "xr-window-server [--socket-name NAME] [--shell-socket PATH] [--seconds N] [--launch DESKTOP_ID] [--xwayland[=shm]] [--launch-x11 DESKTOP_ID]"
                 );
                 std::process::exit(0);
             }
@@ -81,8 +88,8 @@ fn run() -> Result<()> {
         "XR_WAYLAND_DISPLAY={} GENERATION={}",
         o.socket_name, state.bridge.generation
     );
-    if o.xwayland {
-        state.start_xwayland()?;
+    if let Some(mode) = o.xwayland {
+        state.start_xwayland(mode)?;
     }
     for app in o.launch {
         state.launch(&app, false)?;
