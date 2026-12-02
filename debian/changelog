@@ -1,3 +1,9 @@
+xr-wayland (0.1.17+lumen1) unstable; urgency=medium
+
+  * Attach certified opaque cells to Wayland DMA-BUF submissions.
+
+ -- bits <bigbits@hackx.cc>  Wed, 02 Dec 2026 14:58:22 +0800
+
 xr-wayland (0.1.17) unstable; urgency=medium
 
   * Dispatch client, Shell, Xwayland and selection traffic on readiness.
