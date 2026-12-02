@@ -1328,21 +1328,25 @@ impl State {
                 });
                 same_process || application::same_app(&request.app_id, &surface.app_id)
             });
-            // The immersive launcher exits successfully after the session owner
-            // spawns the app. Immersive clients need not create a desktop surface.
+            // A Direct OpenXR client stays alive and submits projection layers
+            // to the display owner. A 2D surface is only expected from 2D apps.
+            let survived_startup = request.started.elapsed().as_secs() >= 2;
             let launched = if request.immersive {
                 request.exit.as_deref() == Some("exit status: 0")
+                    || (request.pid.is_some() && request.exit.is_none() && survived_startup)
             } else {
                 mapped
             };
             let expired = request.started.elapsed().as_secs() >= 20;
-            let failed_exit = request.started.elapsed().as_secs() >= 2
+            let failed_exit = survived_startup
                 && request.exit.as_ref().is_some_and(|s| s != "exit status: 0");
             if launched || expired || failed_exit {
                 let mut response = request.origin;
                 response["success"] = launched.into();
                 response["app_id"] = request.app_id.clone().into();
-                if !launched {
+                if launched && request.immersive {
+                    response["message"] = "已派发 OpenXR 应用".into();
+                } else if !launched {
                     response["message"] = format!(
                         "启动失败：{}（{}）",
                         request.app_id,
