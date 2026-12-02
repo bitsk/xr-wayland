@@ -1172,9 +1172,9 @@ impl State {
         command
             .args(args)
             .env("WAYLAND_DISPLAY", &self.socket_name)
-            .env("QT_QPA_PLATFORM", "wayland")
+            .env("QT_QPA_PLATFORM", "wayland;xcb")
             .env("QT_WAYLAND_SHELL_INTEGRATION", "xdg-shell")
-            .env("GDK_BACKEND", "wayland")
+            .env("GDK_BACKEND", "wayland,x11")
             .env("GTK_CSD", "0")
             .stdin(Stdio::null());
         if self.bridge.dmabuf_feedback.is_none() {
