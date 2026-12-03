@@ -131,6 +131,7 @@ struct LaunchRequest {
     started: Instant,
     exit: Option<String>,
     immersive: bool,
+    applet_ready: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ShmShape {
@@ -763,6 +764,20 @@ impl State {
                             self.quit_requested = true;
                             return Ok(());
                         }
+                        "SpatialAppletReady" => {
+                            let pid = u32::try_from(
+                                p["pid"].as_u64().context("missing spatial applet PID")?,
+                            )?;
+                            let endpoint =
+                                p["endpoint"].as_str().context("missing applet endpoint")?;
+                            for request in &mut self.launches {
+                                if request.pid == Some(pid)
+                                    && application::same_app(&request.app_id, endpoint)
+                                {
+                                    request.applet_ready = true;
+                                }
+                            }
+                        }
                         "DmabufImportResult" => self.import_complete(p)?,
                         "BufferRelease" => self.releases += 1,
                         "FocusChanged" | "SurfaceInput" | "WindowIntent" => {
@@ -803,6 +818,7 @@ impl State {
                                                 .then(|| self.children.last().unwrap().id()),
                                             started: Instant::now(),
                                             exit: None,
+                                            applet_ready: false,
                                             immersive: matches!(
                                                 result,
                                                 Ok(WindowResult::ImmersiveLaunch)
@@ -1341,7 +1357,7 @@ impl State {
                 request.exit.as_deref() == Some("exit status: 0")
                     || (request.pid.is_some() && request.exit.is_none() && survived_startup)
             } else {
-                mapped
+                mapped || request.applet_ready
             };
             let expired = request.started.elapsed().as_secs() >= 20;
             let failed_exit = survived_startup
