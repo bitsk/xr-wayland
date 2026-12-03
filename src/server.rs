@@ -1088,11 +1088,17 @@ impl State {
                 .split(':')
                 .map(|p| std::path::PathBuf::from(p).join("applications")),
         );
-        let path = paths
+        // Remote launch IDs resolve through one installed handler. The handler
+        // checks the active private catalogue before opening an Android session.
+        let remote = filename.strip_prefix("xr-synapse-").and_then(|id| id.strip_suffix(".desktop"));
+        let path = if remote.is_some_and(|id| id.len() <= 180 && id.contains('.')
+            && id.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))) {
+            std::path::PathBuf::from("/usr/share/xr/synapse/android-window.desktop")
+        } else { paths
             .into_iter()
             .map(|p| p.join(&filename))
             .find(|p| p.is_file())
-            .context("desktop application is not installed")?;
+            .context("desktop application is not installed")? };
         let text = std::fs::read_to_string(&path)?;
         let mut group = false;
         let mut exec = None;

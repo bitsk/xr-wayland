@@ -218,6 +218,18 @@ fn image_message(buf: &Dmabuf) -> Result<(Value, Vec<OwnedFd>)> {
         });
     }
     let format = buf.format();
+    if format.code == Fourcc::Nv12 {
+        ensure!(planes.len()==2 && files.len()==1 && u64::from(format.modifier)==0 &&
+                buf.width()>0 && buf.height()>0 && buf.width()%2==0 && buf.height()%2==0,
+                "NV12 requires an even-sized linear image with one allocation");
+        let bytes = nix::sys::stat::fstat(&files[0])?.st_size;
+        for (i,p) in planes.iter().enumerate() {
+            let rows = u64::from(buf.height() as u32) >> i;
+            let width = buf.width() as u32;
+            ensure!(p.stride>=width && u64::from(p.offset)+(rows-1)*u64::from(p.stride)+u64::from(width)
+                <= u64::try_from(bytes)?, "NV12 plane exceeds allocation");
+        }
+    }
     Ok((
         json!({"width_px":buf.width(),"height_px":buf.height(),"fourcc":format.code as u32,
         "modifier":u64::from(format.modifier),"planes":planes}),
