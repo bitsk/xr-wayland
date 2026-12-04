@@ -1,3 +1,9 @@
+xr-wayland (0.1.17+lumen1+mix3+wivrn1) unstable; urgency=medium
+
+  * Recognize the command capsule scene in the launch process group.
+
+ -- bits <bigbits@hackx.cc>  Fri, 04 Dec 2026 12:11:21 +0800
+
 xr-wayland (0.1.17+lumen1+mix3) unstable; urgency=medium
 
   * Select SHM explicitly for desktop Xwayland producers without

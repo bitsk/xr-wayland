@@ -34,9 +34,16 @@ pub(super) fn clear_capabilities() -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn in_launch_group(leader: u32, pid: u32) -> bool {
+    pid == leader || unsafe { libc::getpgid(pid as i32) } == leader as i32
+}
+
 /// Exact desktop/app IDs and namespace suffixes cover single-instance activation.
 pub(super) fn same_app(desktop: &str, app: &str) -> bool {
     let desktop = desktop.trim_end_matches(".desktop").to_lowercase();
+    if desktop == "org.openkylin.zhiwei" && app == "xr-zhiwei" {
+        return true;
+    }
     let app = app.to_lowercase();
     !app.is_empty() && (desktop == app || desktop.rsplit('.').next() == Some(app.as_str()))
 }

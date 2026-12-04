@@ -771,7 +771,7 @@ impl State {
                             let endpoint =
                                 p["endpoint"].as_str().context("missing applet endpoint")?;
                             for request in &mut self.launches {
-                                if request.pid == Some(pid)
+                                if request.pid.is_some_and(|leader| application::in_launch_group(leader, pid))
                                     && application::same_app(&request.app_id, endpoint)
                                 {
                                     request.applet_ready = true;
@@ -1344,9 +1344,7 @@ impl State {
                         .map(|c| c.pid as u32)
                 });
                 let same_process = request.pid.is_some_and(|leader| {
-                    pid.is_some_and(|pid| {
-                        pid == leader || unsafe { libc::getpgid(pid as i32) } == leader as i32
-                    })
+                    pid.is_some_and(|pid| application::in_launch_group(leader, pid))
                 });
                 same_process || application::same_app(&request.app_id, &surface.app_id)
             });
