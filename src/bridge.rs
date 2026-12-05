@@ -66,15 +66,27 @@ impl Bridge {
         let worker_wake = Arc::clone(&wake);
         let thread = thread::spawn(move || {
             let result = (|| -> Result<()> {
+                let mut pending = None;
                 while !worker_stop.load(Ordering::Relaxed) {
+                    if pending.is_none() {
+                        pending = commands.try_recv().ok();
+                    }
+                    let mut interest = PollFlags::POLLIN;
+                    if pending.is_some() {
+                        interest |= PollFlags::POLLOUT;
+                    }
                     let mut sources = [
-                        PollFd::new(client.as_fd(), PollFlags::POLLIN),
+                        PollFd::new(client.as_fd(), interest),
                         PollFd::new(worker_wake.as_fd(), PollFlags::POLLIN),
                     ];
                     retry_interrupted(|| poll(&mut sources, PollTimeout::NONE))?;
                     if sources[1].any() == Some(true) {
                         retry_interrupted(|| worker_wake.read())?;
                     }
+                    let writable = sources[0]
+                        .revents()
+                        .unwrap_or(PollFlags::empty())
+                        .contains(PollFlags::POLLOUT);
                     if worker_stop.load(Ordering::Relaxed) {
                         break;
                     }
@@ -83,9 +95,29 @@ impl Bridge {
                     if drain_incoming(&client, &events, &notify_main)? {
                         return Ok(());
                     }
-                    for command in commands.try_iter().take(QUEUE_DEPTH) {
+                    if !writable {
+                        continue;
+                    }
+                    for _ in 0..QUEUE_DEPTH {
+                        let Some(command) = pending.take().or_else(|| commands.try_recv().ok())
+                        else {
+                            break;
+                        };
                         let fds: Vec<_> = command.fds.iter().map(|fd| fd.as_fd()).collect();
-                        if let Err(error) = client.send(command.kind, command.payload, &fds) {
+                        if let Err(error) = client.send(command.kind, command.payload.clone(), &fds)
+                        {
+                            if error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                                matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::WouldBlock
+                                        | std::io::ErrorKind::Interrupted
+                                )
+                            }) {
+                                // A seqpacket is atomic. Keep its FDs live and retry it
+                                // before later packets while still servicing releases.
+                                pending = Some(command);
+                                break;
+                            }
                             // The peer may close between the read above and this
                             // write, while its final SessionEnding is still queued.
                             if drain_incoming(&client, &events, &notify_main)? {
