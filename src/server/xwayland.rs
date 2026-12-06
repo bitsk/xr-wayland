@@ -10,6 +10,17 @@ use smithay::{
     },
 };
 
+/// A newly-created private X server has no session resource database yet.
+fn set_xresources(display: &str, path: &std::path::Path) -> Result<()> {
+    use smithay::reexports::x11rb::{connect, connection::Connection,
+        protocol::xproto::{AtomEnum, PropMode}, wrapper::ConnectionExt};
+    let contents = std::fs::read(path)?;
+    let (connection, screen) = connect(Some(display))?;
+    connection.change_property8(PropMode::APPEND, connection.setup().roots[screen].root,
+        AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, &contents)?.check()?;
+    Ok(())
+}
+
 impl State {
     fn set_x11_fullscreen(&mut self, window: &X11Surface, fullscreen: bool) {
         if let Err(error) = window.set_fullscreen(fullscreen) {
@@ -44,10 +55,9 @@ impl State {
                     Ok(wm) => {
                         if let Some(resources) = std::env::var_os("XR_XRESOURCES") {
                             let display = format!(":{display_number}");
-                            let result = Command::new("xrdb").args(["-display", &display, "-nocpp", "-merge"])
-                                .arg(resources).status();
-                            if !result.is_ok_and(|exit| exit.success()) {
-                                eprintln!("XR_XWAYLAND_RESOURCE_ERROR=unable to merge session X resources");
+                            if let Err(error) = set_xresources(&display, resources.as_ref()) {
+                                eprintln!("XR_XWAYLAND_RESOURCE_ERROR={error:#}");
+                                return;
                             }
                         }
                         state.xwm = Some(wm);
