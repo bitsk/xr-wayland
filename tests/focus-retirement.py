@@ -49,7 +49,7 @@ def run(server, window):
 
         caps = receive("Hello")["required_capabilities"]
         send("Welcome", component_generation="1", component_id="2",
-             session_generation="1", capabilities=caps, dmabuf_feedback=None)
+             session_generation="1", capabilities=caps, dmabuf_feedback=None, default_window_size=[1280, 800])
         for _ in range(100):
             if (root / "xr-test").is_socket():
                 break

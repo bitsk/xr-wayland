@@ -42,6 +42,14 @@ impl State {
                     display_number,
                 } => match X11Wm::start_wm(wm_handle.clone(), x11_socket, client.clone()) {
                     Ok(wm) => {
+                        if let Some(resources) = std::env::var_os("XR_XRESOURCES") {
+                            let display = format!(":{display_number}");
+                            let result = Command::new("xrdb").args(["-display", &display, "-nocpp", "-merge"])
+                                .arg(resources).status();
+                            if !result.is_ok_and(|exit| exit.success()) {
+                                eprintln!("XR_XWAYLAND_RESOURCE_ERROR=unable to merge session X resources");
+                            }
+                        }
                         state.xwm = Some(wm);
                         state.x11_display = Some(format!(":{display_number}"));
                         println!("XR_XWAYLAND_DISPLAY=:{display_number}");
@@ -135,10 +143,10 @@ impl XwmHandler for State {
     fn map_window_request(&mut self, _: XwmId, window: X11Surface) {
         let mut geometry = window.geometry();
         if geometry.size.w < 64 {
-            geometry.size.w = 800;
+            geometry.size.w = self.bridge.window_size[0];
         }
         if geometry.size.h < 64 {
-            geometry.size.h = 600;
+            geometry.size.h = self.bridge.window_size[1];
         }
         if let Err(error) = window.configure(Some(geometry)) {
             eprintln!("XR_XWM_CONFIGURE={error}");

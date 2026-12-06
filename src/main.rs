@@ -104,7 +104,9 @@ fn run() -> Result<()> {
         .map(PathBuf::from)
         .and_then(|socket| socket.parent().map(|parent| parent.join("released")));
     const FRAME_PERIOD: Duration = Duration::from_millis(16);
+    const BACKGROUND_PERIOD: Duration = Duration::from_nanos(33_333_334);
     let mut last_frame = Instant::now();
+    let mut last_background = last_frame;
     while !quit.load(Ordering::Relaxed)
         && (o.seconds == 0 || start.elapsed() < Duration::from_secs(o.seconds))
     {
@@ -120,20 +122,24 @@ fn run() -> Result<()> {
         state.dispatch_xwayland()?;
         display.dispatch_clients(&mut state)?;
         state.flush_bridge()?;
-        if last_frame.elapsed() >= FRAME_PERIOD {
+        let now = Instant::now();
+        let foreground_tick = now - last_frame >= FRAME_PERIOD;
+        let background_tick = now - last_background >= BACKGROUND_PERIOD;
+        if foreground_tick || background_tick {
             let visible = !released.as_ref().is_some_and(|marker| marker.is_file());
             state.set_desktop_visible(visible);
             if visible {
-                state.send_frames();
+                state.send_frames(foreground_tick, background_tick);
             }
-            last_frame = Instant::now();
+            if foreground_tick { last_frame = now; }
+            if background_tick { last_background = now; }
         }
         state.refresh();
         display.flush_clients()?;
         state.wait_for_activity(
             listener.as_fd(),
             display.as_fd(),
-            FRAME_PERIOD.saturating_sub(last_frame.elapsed()),
+            FRAME_PERIOD.saturating_sub(last_frame.elapsed()).min(BACKGROUND_PERIOD.saturating_sub(last_background.elapsed())),
         )?;
     }
     state.shutdown();

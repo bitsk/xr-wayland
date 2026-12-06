@@ -115,6 +115,8 @@ struct Surface {
     title: String,
     popup_position: (i32, i32),
     mapped: bool,
+    hidden: bool,
+    video: bool,
     fullscreen: bool,
 }
 #[derive(PartialEq, Eq)]
@@ -206,6 +208,7 @@ pub struct State {
 impl State {
     pub fn new(dh: DisplayHandle, bridge: Bridge, socket_name: String) -> Result<Self> {
         let compositor = CompositorState::new::<Self>(&dh);
+        smithay::wayland::content_type::ContentTypeState::new::<Self>(&dh);
         let xdg = XdgShellState::new::<Self>(&dh);
         let shm = ShmState::new::<Self>(&dh, []);
         let gpu_buffers = dmabuf::Buffers::new(&dh, bridge.dmabuf_feedback.as_ref())?;
@@ -224,7 +227,7 @@ impl State {
         );
         output.create_global::<Self>(&dh);
         let mode = Mode {
-            size: (1600, 1000).into(),
+            size: (bridge.window_size[0], bridge.window_size[1]).into(),
             refresh: 60000,
         };
         output.change_current_state(
@@ -336,6 +339,8 @@ impl State {
                 title: String::new(),
                 popup_position: (0, 0),
                 mapped: false,
+                hidden: false,
+                video: false,
                 fullscreen: false,
             },
         );
@@ -430,6 +435,11 @@ impl State {
                 self.window_state(id);
             }
         }
+        self.surfaces.get_mut(&id).unwrap().video = with_states(wl, |states| {
+            use smithay::wayland::content_type::ContentTypeSurfaceCachedState;
+            use smithay::reexports::wayland_protocols::wp::content_type::v1::server::wp_content_type_v1::Type;
+            *states.cached_state.get::<ContentTypeSurfaceCachedState>().current().content_type() == Type::Video
+        });
         let (assignment, damage, scale, transform) = with_states(wl, |s| {
             let mut attr = s.cached_state.get::<SurfaceAttributes>();
             let a = attr.current();
@@ -762,6 +772,18 @@ impl State {
                             );
                             self.quit_requested = true;
                             return Ok(());
+                        }
+                        "StateChanged" => {
+                            if let Some(windows) = p["windows"].as_array() {
+                                for window in windows {
+                                    if window["window_server_generation"] != self.bridge.generation { continue; }
+                                    let id = window["surface_id"].as_str().and_then(|s| s.parse::<u64>().ok());
+                                    if let Some(surface) = id.and_then(|id| self.surfaces.get_mut(&id)) {
+                                        surface.hidden = window["minimized"] == true ||
+                                            window["workspace"] != p["active_workspace"];
+                                    }
+                                }
+                            }
                         }
                         "DmabufImportResult" => self.import_complete(p)?,
                         "BufferRelease" => self.releases += 1,
@@ -1247,18 +1269,25 @@ impl State {
         self.children.push(child);
         Ok(immersive)
     }
-    pub fn send_frames(&mut self) {
+    pub fn send_frames(&self, foreground_tick: bool, background_tick: bool) {
         let time = self.started.elapsed().as_millis() as u32;
-        let surfaces: Vec<_> = self.surfaces.values().map(|s| s.surface.clone()).collect();
-        for wl in surfaces {
-            with_states(&wl, |st| {
-                for cb in st
-                    .cached_state
-                    .get::<SurfaceAttributes>()
-                    .current()
-                    .frame_callbacks
-                    .drain(..)
-                {
+        for surface in self.surfaces.values() {
+            let mut hidden = false;
+            let mut unrestricted = false;
+            let mut ancestor = Some(surface);
+            // Parents include X11 transients, XDG popups and wl_subsurfaces.
+            for _ in 0..=self.surfaces.len() {
+                let Some(s) = ancestor else { break };
+                hidden |= s.hidden || !s.mapped;
+                unrestricted |= self.focus == Some(s.id) || s.video || s.buffer.as_ref()
+                    .is_some_and(|b| smithay::wayland::dmabuf::get_dmabuf(b).is_ok());
+                ancestor = s.parent.and_then(|id| self.surfaces.get(&id));
+            }
+            if ancestor.is_some() || !frame_due(hidden, unrestricted, foreground_tick, background_tick) {
+                continue;
+            }
+            with_states(&surface.surface, |st| {
+                for cb in st.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.drain(..) {
                     cb.done(time);
                 }
             });
@@ -1579,8 +1608,10 @@ impl XdgShellHandler for State {
     fn new_toplevel(&mut self, top: ToplevelSurface) {
         let id = self.register(top.wl_surface().clone(), "toplevel", None);
         self.surfaces.get_mut(&id).unwrap().top = Some(top.clone());
+        let [width, height] = self.bridge.window_size;
+        self.surfaces.get_mut(&id).unwrap().configured = (width, height);
         top.with_pending_state(|s| {
-            s.size = Some((800, 600).into());
+            s.size = Some((width, height).into());
             s.states.set(xdg_toplevel::State::Activated);
         });
         top.send_configure();
@@ -1886,3 +1917,20 @@ impl KdeDecorationHandler for State {
     }
 }
 delegate_kde_decoration!(State);
+
+smithay::delegate_content_type!(State);
+
+fn frame_due(hidden: bool, unrestricted: bool, foreground_tick: bool, background_tick: bool) -> bool {
+    !hidden && if unrestricted { foreground_tick } else { background_tick }
+}
+
+#[test]
+fn hidden_and_background_frame_callbacks_respect_independent_clocks() {
+    for unrestricted in [false, true] {
+        assert!(!frame_due(true, unrestricted, true, true));
+    }
+    assert!(!frame_due(false, false, true, false));
+    assert!(frame_due(false, false, false, true));
+    assert!(frame_due(false, true, true, false));
+    assert!(!frame_due(false, true, false, true));
+}

@@ -33,6 +33,7 @@ pub struct Bridge {
     outgoing: SyncSender<Outgoing>,
     pub incoming: Receiver<Incoming>,
     pub generation: String,
+    pub window_size: [i32; 2],
     pub dmabuf_feedback: Option<xr_component_ipc::DmabufFeedback>,
     stop: Arc<AtomicBool>,
     wake: Arc<EventFd>,
@@ -45,12 +46,14 @@ impl Bridge {
             path,
             "surface_provider",
             xr_protocols::Role::SurfaceProvider,
-            &["core.v1", "shm.damage.v1", "focus.v1", "window.v1"],
+            &["core.v1", "snapshot.v1", "shm.damage.v1", "focus.v1", "window.v1"],
         )?;
         let generation = client.welcome["component_generation"]
             .as_str()
             .context("missing generation")?
             .to_owned();
+        let window_size = serde_json::from_value(client.welcome["default_window_size"].clone())
+            .context("invalid desktop window size")?;
         let feedback = client
             .welcome
             .get("dmabuf_feedback")
@@ -138,6 +141,7 @@ impl Bridge {
             outgoing,
             incoming,
             generation,
+            window_size,
             dmabuf_feedback,
             stop,
             wake,
