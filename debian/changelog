@@ -1,3 +1,9 @@
+xr-wayland (0.1.17+lumen1+mix6) unstable; urgency=medium
+
+  * Acknowledge spatial launches when the first task is mapped.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Wed, 16 Dec 2026 17:25:23 +0800
+
 xr-wayland (0.1.17+lumen1+mix5) unstable; urgency=medium
 
   * Negotiate window sizing and pace visible background frame callbacks.
