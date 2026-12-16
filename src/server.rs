@@ -785,6 +785,19 @@ impl State {
                                 }
                             }
                         }
+                        "AppletMapped" => {
+                            let pid = p["pid"].as_u64().context("missing applet PID")?;
+                            let app = p["app_id"].as_str().context("missing applet ID")?;
+                            if let Some(index) = self.launches.iter().position(|launch| {
+                                launch.pid.map(u64::from) == Some(pid)
+                                    && launch.app_id.trim_end_matches(".desktop") == app
+                            }) {
+                                let launch = self.launches.remove(index);
+                                let mut response = launch.origin;
+                                response["app_id"] = launch.app_id.into();
+                                self.emit("RequestResult", response);
+                            }
+                        }
                         "DmabufImportResult" => self.import_complete(p)?,
                         "BufferRelease" => self.releases += 1,
                         "FocusChanged" | "SurfaceInput" | "WindowIntent" => {
