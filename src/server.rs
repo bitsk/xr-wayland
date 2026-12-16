@@ -364,8 +364,14 @@ impl State {
                     )
                 )
         } else {
-            s.role == "toplevel"
+            s.role == "toplevel" && s.parent.is_none()
         };
+        // XWM can report the child before the owner's wl_surface association.
+        // Keep global dialogs (WM_TRANSIENT_FOR = root) usable.
+        let waiting_for_parent = s.parent.is_none()
+            && s.x11.as_ref().and_then(|x| x.is_transient_for()).is_some_and(|id| {
+                self.x11_windows.iter().any(|w| w.window_id() == id)
+            });
         let fullscreen = s.x11.as_ref().map_or(s.fullscreen, |x11| x11.is_fullscreen());
         self.emit("WindowState", json!({"surface_id":id.to_string(),"app_id":s.app_id,"title":s.title,
             "width":s.width,"height":s.height,"configured_width":s.configured.0,"configured_height":s.configured.1,
@@ -375,7 +381,7 @@ impl State {
             "x11_window_type":s.x11.as_ref().map(|x|format!("{:?}",x.window_type())),
             "client_side_decorated":s.x11.as_ref().map(|x|x.is_decorated()),
             "popup_x":s.popup_position.0,"popup_y":s.popup_position.1,
-            "mapped":s.mapped,"commit_serial":s.commit.to_string()}));
+            "mapped":s.mapped && !waiting_for_parent,"commit_serial":s.commit.to_string()}));
     }
     fn remove(&mut self, id: u64) {
         if self.surfaces.remove(&id).is_some() {
@@ -410,6 +416,13 @@ impl State {
         let s = self.surfaces.get_mut(&id).unwrap();
         s.title = title;
         s.app_id = app;
+        if s.parent.is_none() && parent.is_some() && !s.mapped {
+            // A dialog chooses its natural size instead of inheriting the
+            // desktop's initial maximized canvas. Do not resize live clients.
+            top.with_pending_state(|state| state.size = None);
+            top.send_pending_configure();
+            s.configured = (0, 0);
+        }
         s.parent = parent;
         self.window_state(id);
     }
@@ -1295,6 +1308,7 @@ impl State {
                 unrestricted |= self.focus == Some(s.id) || s.video || s.buffer.as_ref()
                     .is_some_and(|b| smithay::wayland::dmabuf::get_dmabuf(b).is_ok());
                 ancestor = s.parent.and_then(|id| self.surfaces.get(&id));
+                hidden |= s.parent.is_some() && ancestor.is_none();
             }
             if ancestor.is_some() || !frame_due(hidden, unrestricted, foreground_tick, background_tick) {
                 continue;
@@ -1666,14 +1680,22 @@ impl XdgShellHandler for State {
         let Some(mut root) = popup.get_parent_surface() else {
             return;
         };
-        while let Some(parent) = self
-            .id_for(&root)
-            .and_then(|id| self.surfaces.get(&id))
-            .and_then(|s| s.parent)
-            .and_then(|id| self.surfaces.get(&id))
-            .map(|s| s.surface.clone())
-        {
-            root = parent;
+        // A dialog is the seat's toplevel for its own popup grab. Its
+        // spatial parent must not receive that popup's key or button events.
+        for depth in 0..=16 {
+            let Some(s) = self.id_for(&root).and_then(|id| self.surfaces.get(&id)) else {
+                return;
+            };
+            if s.role != "popup" {
+                break;
+            }
+            if depth == 16 {
+                return;
+            }
+            let Some(parent) = s.parent.and_then(|id| self.surfaces.get(&id)) else {
+                return;
+            };
+            root = parent.surface.clone();
         }
         let seat = self.seat.clone();
         match self

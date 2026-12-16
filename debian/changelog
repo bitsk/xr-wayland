@@ -1,3 +1,9 @@
+xr-wayland (0.1.17+lumen1+mix7) unstable; urgency=medium
+
+  * Track XDG and X11 transient ownership and keep dialog grabs local.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Wed, 16 Dec 2026 18:13:37 +0800
+
 xr-wayland (0.1.17+lumen1+mix6) unstable; urgency=medium
 
   * Acknowledge spatial launches when the first task is mapped.

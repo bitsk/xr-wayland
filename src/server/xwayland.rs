@@ -83,37 +83,60 @@ impl State {
         Ok(())
     }
     fn associate_x11(&mut self, wl: WlSurface, window: X11Surface) {
-        let parent = window.is_transient_for().and_then(|parent_xid| {
-            self.surfaces
-                .values()
-                .find(|s| s.x11.as_ref().is_some_and(|x| x.window_id() == parent_xid))
-                .map(|s| s.id)
-        });
         let geometry = window.geometry();
-        let parent_origin = parent
-            .and_then(|id| self.surfaces.get(&id))
-            .and_then(|s| s.x11.as_ref())
-            .map(|s| s.geometry().loc)
-            .unwrap_or_default();
-        let id = self.register(wl.clone(), "xwayland", parent);
+        let id = self.register(wl.clone(), "xwayland", None);
         let s = self.surfaces.get_mut(&id).unwrap();
-        s.app_id = window.class();
-        s.title = window.title();
         s.width = geometry.size.w.max(1);
         s.height = geometry.size.h.max(1);
-        s.parent = parent;
-        if parent.is_some() {
-            s.popup_position = (
-                geometry.loc.x - parent_origin.x,
-                geometry.loc.y - parent_origin.y,
-            );
-        }
-        s.x11 = Some(window);
-        self.window_state(id);
+        s.x11 = Some(window.clone());
+        self.refresh_x11_tree(id, &window, geometry);
         self.capture_surface(&wl);
     }
 }
 impl State {
+    // WM_TRANSIENT_FOR may be supplied after map, or before the parent's
+    // Wayland surface arrives. X coordinates are global on this private server.
+    fn refresh_x11_tree(
+        &mut self,
+        id: u64,
+        window: &X11Surface,
+        geometry: Rectangle<i32, Logical>,
+    ) {
+        let parent = window.is_transient_for().and_then(|xid| {
+            self.surfaces
+                .values()
+                .find(|s| s.id != id && s.x11.as_ref().is_some_and(|x| x.window_id() == xid))
+        });
+        let origin = parent
+            .and_then(|s| s.x11.as_ref())
+            .map(|x| x.geometry().loc);
+        let parent_id = parent.map(|s| s.id);
+        let child = self.surfaces.get_mut(&id).unwrap();
+        child.title = window.title();
+        child.app_id = window.class();
+        child.parent = parent_id;
+        child.popup_position =
+            origin.map_or((0, 0), |p| (geometry.loc.x - p.x, geometry.loc.y - p.y));
+        self.window_state(id);
+        let mut changed = Vec::new();
+        for s in self.surfaces.values_mut() {
+            let Some(x) = &s.x11 else { continue };
+            if s.id == id || x.is_transient_for() != Some(window.window_id()) {
+                continue;
+            }
+            let loc = x.geometry().loc;
+            let offset = (loc.x - geometry.loc.x, loc.y - geometry.loc.y);
+            if s.parent != Some(id) || s.popup_position != offset {
+                s.parent = Some(id);
+                s.popup_position = offset;
+                changed.push(s.id);
+            }
+        }
+        for child in changed {
+            self.window_state(child);
+        }
+    }
+
     fn remove_x11_window(&mut self, window: &X11Surface) {
         // The XWM may detach wl_surface before UnmapNotify or DestroyNotify.
         // Match our own records by the stable XID instead.
@@ -218,17 +241,14 @@ impl XwmHandler for State {
             if let Some(id) = self.id_for(&wl) {
                 let s = self.surfaces.get_mut(&id).unwrap();
                 s.configured = (geometry.size.w, geometry.size.h);
-                self.window_state(id);
+                self.refresh_x11_tree(id, &window, geometry);
             }
         }
     }
     fn property_notify(&mut self, _: XwmId, window: X11Surface, _: WmWindowProperty) {
         if let Some(wl) = window.wl_surface() {
             if let Some(id) = self.id_for(&wl) {
-                let s = self.surfaces.get_mut(&id).unwrap();
-                s.app_id = window.class();
-                s.title = window.title();
-                self.window_state(id);
+                self.refresh_x11_tree(id, &window, window.geometry());
             }
         }
     }
