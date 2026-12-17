@@ -799,11 +799,11 @@ impl State {
                             }
                         }
                         "AppletMapped" => {
-                            let pid = p["pid"].as_u64().context("missing applet PID")?;
+                            let pid = u32::try_from(p["pid"].as_u64().context("missing applet PID")?)?;
                             let app = p["app_id"].as_str().context("missing applet ID")?;
                             if let Some(index) = self.launches.iter().position(|launch| {
-                                launch.pid.map(u64::from) == Some(pid)
-                                    && launch.app_id.trim_end_matches(".desktop") == app
+                                launch.pid.is_some_and(|leader| application::in_launch_group(leader, pid))
+                                    && application::same_app(&launch.app_id, app)
                             }) {
                                 let launch = self.launches.remove(index);
                                 let mut response = launch.origin;
