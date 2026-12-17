@@ -1,3 +1,9 @@
+xr-wayland (0.1.17+lumen2) unstable; urgency=medium
+
+  * Launch selected applications at login and send initial size preferences.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Thu, 17 Dec 2026 20:50:18 +0800
+
 xr-wayland (0.1.17+lumen1+mix8) unstable; urgency=medium
 
   * Match mapped Zhiwei applets to their launcher process group.

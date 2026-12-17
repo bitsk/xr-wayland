@@ -96,6 +96,7 @@ impl ClientData for ClientState {
 }
 #[derive(Clone)]
 struct Surface {
+    initial_size: Option<String>,
     id: u64,
     surface: WlSurface,
     buffer: Option<WlBuffer>,
@@ -320,6 +321,9 @@ impl State {
         self.surfaces.insert(
             id,
             Surface {
+                initial_size: if parent.is_none() && matches!(role, "toplevel" | "xwayland") {
+                    application::desktop_preferences().size.filter(|s| matches!(s.as_str(), "small" | "large"))
+                } else { None },
                 id,
                 surface: wl,
                 buffer: None,
@@ -376,7 +380,7 @@ impl State {
         self.emit("WindowState", json!({"surface_id":id.to_string(),"app_id":s.app_id,"title":s.title,
             "width":s.width,"height":s.height,"configured_width":s.configured.0,"configured_height":s.configured.1,
             "acked_configure":s.ack.to_string(),"parent_surface_id":s.parent.map(|v|v.to_string()),
-            "role":s.role,"window_controls":window_controls,"fullscreen":fullscreen,
+            "role":s.role,"initial_size":s.initial_size,"window_controls":window_controls,"fullscreen":fullscreen,
             "x11_override_redirect":s.x11.as_ref().map(|x|x.is_override_redirect()),
             "x11_window_type":s.x11.as_ref().map(|x|format!("{:?}",x.window_type())),
             "client_side_decorated":s.x11.as_ref().map(|x|x.is_decorated()),
@@ -1114,6 +1118,19 @@ impl State {
         }
         Ok(false)
     }
+    pub fn launch_startup(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        for key in application::desktop_preferences().startup.into_iter().take(32) {
+            if !key.ends_with(".desktop") || key.starts_with("xr-synapse-")
+                || !seen.insert(key.clone()) {
+                continue;
+            }
+            if let Err(error) = self.launch(&key, false) {
+                eprintln!("XR startup application unavailable: {error}");
+            }
+        }
+    }
+
     pub fn launch(&mut self, id: &str, x11: bool) -> Result<bool> {
         ensure!(
             !id.contains('/') && !id.contains(".."),

@@ -18,7 +18,15 @@ import time
 def run(server, window):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="xr-focus-")))
-        env = dict(os.environ, XDG_RUNTIME_DIR=str(root), WAYLAND_DISPLAY="xr-test")
+        env = dict(os.environ, XDG_RUNTIME_DIR=str(root), WAYLAND_DISPLAY="xr-test",
+                   XDG_CONFIG_HOME=str(root/"config"), XDG_DATA_HOME=str(root/"data"))
+        applications = root/"data/applications"
+        applications.mkdir(parents=True)
+        (applications/"startup.desktop").write_text(
+            '[Desktop Entry]\nType=Application\nName=Window\nExec="' + str(Path(window).resolve()) + '"\n')
+        settings = root/"config/xr/desktop.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps(dict(size="large", startup=["startup.desktop"])))
         listener = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
         listener.bind(str(root / "shell"))
         listener.listen()
@@ -54,7 +62,18 @@ def run(server, window):
             if (root / "xr-test").is_socket():
                 break
             time.sleep(.02)
+        # The first client starts from the same desktop entry used by the launcher.
+        initial = receive("WindowState")
+        assert initial["initial_size"] == "large", initial
+        first = receive("ShmBufferCommit")
+        send("BufferRelease", surface_id=first["surface_id"], buffer_id=first["buffer_id"],
+             frame_id=first["frame_id"], status="consumed")
+        send("WindowIntent", intent="close", surface_id=first["surface_id"])
+        assert receive("WindowRemoved")["surface_id"] == first["surface_id"]
+        settings.write_text(json.dumps(dict(size="small", startup=[])))
         client = start([window])
+        assert receive("WindowState")["initial_size"] == "small"
+        print("desktop_autostart=ok new_window_size=large,small")
         commit = receive("ShmBufferCommit")
         surface = commit["surface_id"]
         send("BufferRelease", surface_id=surface, buffer_id=commit["buffer_id"], frame_id=commit["frame_id"], status="consumed")

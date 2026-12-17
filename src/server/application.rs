@@ -47,3 +47,29 @@ pub(super) fn same_app(desktop: &str, app: &str) -> bool {
     let app = app.to_lowercase();
     !app.is_empty() && (desktop == app || desktop.rsplit('.').next() == Some(app.as_str()))
 }
+
+/// Only the XR session's own preferences. No host desktop autostart entries.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct DesktopPreferences {
+    pub size: Option<String>,
+    pub startup: Vec<String>,
+}
+
+pub(crate) fn desktop_preferences() -> DesktopPreferences {
+    use std::{env, fs::File, io::Read, path::PathBuf};
+    let Some(config) = env::var_os("XDG_CONFIG_HOME").filter(|p| !p.is_empty()).map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    else { return DesktopPreferences::default() };
+    let read = || -> Result<DesktopPreferences> {
+        let file = match File::open(config.join("xr/desktop.json")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DesktopPreferences::default()),
+            other => other?,
+        };
+        Ok(serde_json::from_reader(file.take(16384))?)
+    };
+    read().unwrap_or_else(|error| {
+        eprintln!("XR desktop preferences unavailable: {error}");
+        DesktopPreferences::default()
+    })
+}

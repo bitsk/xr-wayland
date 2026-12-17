@@ -91,6 +91,7 @@ fn run() -> Result<()> {
     if let Some(mode) = o.xwayland {
         state.start_xwayland(mode)?;
     }
+    state.launch_startup();
     for app in o.launch {
         state.launch(&app, false)?;
     }
