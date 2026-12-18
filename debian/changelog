@@ -1,3 +1,10 @@
+xr-wayland (0.1.17+lumen4) unstable; urgency=medium
+
+  * Route pointer and keyboard input through render-only subsurfaces.
+  * Send high-resolution wheel steps alongside logical scroll distances.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Fri, 18 Dec 2026 11:39:07 +0800
+
 xr-wayland (0.1.17+lumen3) unstable; urgency=medium
 
   * Apply per-user language, time zone and scaling to newly opened apps.

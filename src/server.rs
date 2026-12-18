@@ -936,7 +936,55 @@ impl State {
         self.emit("FocusApplied",json!({"focus_epoch":epoch.to_string(),"surface_id":requested.map(|v|v.to_string()),"success":valid}));
         Ok(())
     }
+
+    // Shell identifies the visible plane, which can be a render-only
+    // wl_subsurface. Keep its focus epoch but activate the owning client.
+    fn keyboard_owner(&self, mut id: u64) -> Option<u64> {
+        for _ in 0..self.surfaces.len() {
+            let s = self.surfaces.get(&id)?;
+            if s.role != "subsurface" {
+                return Some(id);
+            }
+            id = s.parent?;
+        }
+        None
+    }
+
+    fn pointer_target(
+        &self,
+        mut id: u64,
+        mut x: f64,
+        mut y: f64,
+    ) -> Option<(WlSurface, (f64, f64))> {
+        for _ in 0..self.surfaces.len() {
+            let s = self.surfaces.get(&id)?;
+            if !s.mapped {
+                return None;
+            }
+            let accepts = with_states(&s.surface, |st| {
+                st.cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .input_region
+                    .as_ref()
+                    .is_none_or(|region| region.contains((x.floor() as i32, y.floor() as i32)))
+            });
+            if accepts && x >= 0. && y >= 0. && x < s.width as f64 && y < s.height as f64 {
+                return Some((s.surface.clone(), (x, y)));
+            }
+            // Never fall through an xdg popup, dialog or X11 transient.
+            if s.role != "subsurface" {
+                return None;
+            }
+            x += s.popup_position.0 as f64;
+            y += s.popup_position.1 as f64;
+            id = s.parent?;
+        }
+        None
+    }
+
     fn apply_focus(&mut self, id: Option<u64>) {
+        let id = id.and_then(|id| self.keyboard_owner(id));
         for s in self.surfaces.values() {
             if let Some(x11) = &s.x11 {
                 let _ = x11.set_activated(Some(s.id) == id);
@@ -978,12 +1026,7 @@ impl State {
             epoch == self.focus_epoch && self.focus == Some(id),
             "stale input focus"
         );
-        let wl = self
-            .surfaces
-            .get(&id)
-            .context("input surface is gone")?
-            .surface
-            .clone();
+        ensure!(self.surfaces.contains_key(&id), "input surface is gone");
         let time = self.started.elapsed().as_millis() as u32;
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
@@ -992,10 +1035,12 @@ impl State {
                 let x = p["x"].as_f64().context("missing x")?;
                 let y = p["y"].as_f64().context("missing y")?;
                 ensure!(x.is_finite() && y.is_finite(), "non-finite pointer");
+                let target = self.pointer_target(id, x, y);
+                let (x, y) = target.as_ref().map_or((x, y), |(_, point)| *point);
                 self.pointer_at = (x, y);
                 pointer.motion(
                     self,
-                    Some((wl, (0.0, 0.0).into())),
+                    target.map(|(wl, _)| (wl, (0.0, 0.0).into())),
                     &MotionEvent {
                         location: (x, y).into(),
                         serial,
@@ -1054,12 +1099,17 @@ impl State {
                 );
             }
             "scroll" => {
+                // GTK needs wheel ticks as well as logical distances. A detent
+                // spans ten logical units and 120 high-resolution wheel units.
+                const V120_PER_UNIT: f64 = 120.0 / 10.0;
                 let x = p["dx"].as_f64().unwrap_or(0.0);
                 let y = p["dy"].as_f64().unwrap_or(0.0);
                 pointer.axis(
                     self,
                     AxisFrame::new(time)
                         .source(AxisSource::Wheel)
+                        .v120(Axis::Horizontal, (x * V120_PER_UNIT).round() as i32)
+                        .v120(Axis::Vertical, (y * V120_PER_UNIT).round() as i32)
                         .value(Axis::Horizontal, x)
                         .value(Axis::Vertical, y),
                 );

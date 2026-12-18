@@ -77,6 +77,13 @@ The dependency patch applies to Smithay 0.7.0, upstream Git `a166cf4c94b5aedc332
 
 The teardown regression uses the real window service and the upstream Wayland `simple_window` client. Run `python3 tests/focus-retirement.py "$WINDOW_SERVER" "$SIMPLE_WINDOW"` to exercise both the removed target and an obsolete epoch after a new focus acknowledgement.
 
+Run `dbus-run-session -- python3 tests/firefox-input.py "$WINDOW_SERVER" "$FIREFOX"`
+with a Wayland Firefox build that draws into a subsurface. The test uses a
+temporary profile and a local page to check clicks, typing and scrolling.
+Shell keeps the focused plane's ID and epoch. Keyboard focus goes to the
+owning window. Pointer hits outside a subsurface's input region walk up the
+subsurface tree with offsets applied, stopping at popups and toplevels.
+
 Pointer coordinates and popup offsets are parent wl_surface logical pixels,
 without Shell decoration. Key input is Linux evdev; this owner adds 8 for xkb.
 Spatial focus is acknowledged using Shell's focus_epoch. Window position in
