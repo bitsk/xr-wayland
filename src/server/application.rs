@@ -73,3 +73,33 @@ pub(crate) fn desktop_preferences() -> DesktopPreferences {
         DesktopPreferences::default()
     })
 }
+
+/// Apply the current user's regional and accessibility choices to a new process.
+/// Never pass arbitrary environment keys or TZ file names from the preference file.
+pub(super) fn configure_application(command: &mut std::process::Command) -> Result<()> {
+    use std::{env, fs::File, io::Read, path::PathBuf};
+    let Some(config) = env::var_os("XDG_CONFIG_HOME").filter(|p| !p.is_empty()).map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    else { return Ok(()) };
+    let file = match File::open(config.join("xr/experience.json")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    let prefs: serde_json::Value = serde_json::from_reader(file.take(4096))?;
+    if let Some(language @ ("zh_CN" | "en_US")) = prefs["language"].as_str() {
+        command.env("LANGUAGE", language);
+    }
+    if let Some(zone @ ("Asia/Shanghai" | "UTC" | "Asia/Tokyo" | "Europe/London" | "America/New_York")) =
+        prefs["zone"].as_str()
+    {
+        command.env("TZ", zone);
+    }
+    if let Some(scale) = match prefs["font"].as_str() {
+        Some("large") => Some("1.15"),
+        Some("small") => Some("0.9"),
+        _ => None,
+    } {
+        command.env("QT_SCALE_FACTOR", scale);
+    }
+    Ok(())
+}

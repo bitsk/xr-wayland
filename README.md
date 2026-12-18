@@ -149,3 +149,7 @@ and hides identified system window buttons, retaining document tabs, tab-close
 buttons and application menus/toolbars. It neither crops pixels nor changes
 the system desktop theme. Development builds may set
 `XR_QT_DECORATION_LIBRARY` to the built library path.
+
+New launcher processes read the current user's xr/experience.json from the
+XDG configuration directory. Language, time zone and Qt scaling are selected
+from fixed choices before exec. Existing processes keep their environment.

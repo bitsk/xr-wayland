@@ -1237,6 +1237,9 @@ impl State {
         } else {
             Command::new(program)
         };
+        if let Err(error) = application::configure_application(&mut command) {
+            eprintln!("Cannot read XR application preferences: {error}");
+        }
         if let Some(directory) = directory {
             command.current_dir(directory);
         }

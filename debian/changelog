@@ -1,3 +1,9 @@
+xr-wayland (0.1.17+lumen3) unstable; urgency=medium
+
+  * Apply per-user language, time zone and scaling to newly opened apps.
+
+ -- openKylin XR SIG <xr@lists.openkylin.top>  Fri, 18 Dec 2026 10:32:12 +0800
+
 xr-wayland (0.1.17+lumen2) unstable; urgency=medium
 
   * Launch selected applications at login and send initial size preferences.
